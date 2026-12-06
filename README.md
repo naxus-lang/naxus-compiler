@@ -1,8 +1,8 @@
 # naxus
 
-LLVM 上で動くプログラミング言語（Kaleidoscope 風）のコンパイラです。
+LLVM 上で動く小さな言語のコンパイラです。**表面構文は TypeScript / JavaScript に近い**ほうを目指しています（Kaleidoscope のチュートリアル実装をベースに IR を生成）。
 
-**naxus 本体（Rust）は LLVM にリンクしません。** `.nx` からテキストの LLVM IR（`.ll`）を出し、実行は mise 入りの `lli` / `clang` などに任せます（JIT もコンパイラに組み込まない）。
+**naxus 本体（Rust）は LLVM にリンクしません。** `.nx` からテキストの LLVM IR（`.ll`）を出し、実行は mise 入りの `lli` / `clang` などに任せます。
 
 ## 前提
 
@@ -34,8 +34,6 @@ mise run check-all      # コンパイラ全体（LLVM リンクなし）
 mise run build          # naxus 実行ファイル
 ```
 
-`cargo build` が 1〜2 分かかっていたのは **inkwell / 静的 LLVM リンク** の名残です。いまは **通常は数秒以内** です。`cargo clean` は滅多に不要です。
-
 ## `.nx` をコンパイルする
 
 | 場所 | 役割 |
@@ -43,33 +41,39 @@ mise run build          # naxus 実行ファイル
 | [`examples/`](examples/) | サンプルなどの `.nx` ソース |
 | `out/` | コンパイル結果の `.ll`（`-o` 未指定時は入力パスをミラー。git 無視） |
 
-[`examples/main.nx`](examples/main.nx) の例:
+**規約**
 
-```nx
-def add(x y) x+y
-def main() add(1 2)
+- **エントリは常に `main.nx`**。中身は `class App` のみ（`run()` が起動点）。
+- **1 ファイル 1 クラス**。ファイル名は kebab-case（例: `sum-service.nx`）、クラス名は PascalCase（`SumService`）。
+- 依存は **`import { SumService } from './sum-service.nx';`**。コンパイラは import をたどって読み込む。
+- **コンパイル時 DI**: `App` からコンストラクタ型をたどった閉包だけを new し、循環はコンパイルエラー。ランタイム DI コンテナはなし。
+
+[`examples/main.nx`](examples/main.nx):
+
+```ts
+import { SumService } from './sum-service.nx';
+
+class App {
+  constructor(private sum: SumService) {}
+
+  run() {
+    return this.sum.compute();
+  }
+}
 ```
+
+[`examples/sum-service.nx`](examples/sum-service.nx) に `class SumService` を定義。
 
 ```sh
 mise run nx
-# → out/examples/main.ll を生成（生成物は out/ 以下のみ）
-
-mise run lli    # 任意: LLVM の lli で実行
-```
-
-手動:
-
-```sh
-mise exec -- cargo run -- compile examples/main.nx
-mise exec -- lli out/examples/main.ll
+mise run lli    # 終了コードが App.run() の戻り値（例: 6）
 ```
 
 ## 言語（現状）
 
-[Kaleidoscope](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl01.html) 第2〜3章相当:
-
-- `def` / `extern`、四則演算、括弧、関数呼び出し
-- 仮引数・呼び出しは `add(1 2)` または `add(1, 2)` のように空白/カンマ区切り
+- `import { Name } from './file.nx';` / `class` / `constructor(private x: Type)` / `this.field.method()`
+- 文・式: `let` / `return` / `if` / C 風 `for`、`//` コメント
+- 数値は **すべて `double`**（コンストラクタの型名は DI 用）
 
 ## 便利なタスク
 
@@ -78,14 +82,14 @@ mise exec -- lli out/examples/main.ll
 | `mise run doctor` | Rust / LLVM の確認 |
 | `mise run build` | `cargo build` |
 | `mise run nx` | `examples/main.nx` → `out/examples/main.ll` |
-| `mise run lli` | `out/examples/main.ll` を `lli` で実行 |
+| `mise run lli` | `llvm-as` 検証 + `lli`（期待終了コードをチェック） |
 | `mise run test-nx` | コンパイルのスモークテスト |
 
 ## 次のステップ
 
-- `clang` でネイティブ実行ファイルへ（`main` の呼び出し規約など）
-- `if` / `for` / 組み込み関数
-- 将来必要なら inkwell / JIT を **別クレート** で
+- ライブラリ用の事前コンパイル・manifest（`naxus.toml`）
+- 型チェックの強化
+- `extern` と `clang` AOT
 
 ## `.gitignore`
 

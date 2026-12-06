@@ -1,4 +1,11 @@
-# naxus ソース例
+// エントリ固定: class App のみ。依存は import。
 
-def add(x y) x+y
-def main() add(1 2)
+import { SumService } from './sum-service.nx';
+
+class App {
+  constructor(private sum: SumService) {}
+
+  run() {
+    return this.sum.compute();
+  }
+}

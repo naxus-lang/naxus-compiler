@@ -9,27 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::codegen::emit_module;
-use naxus_syntax::ast::FunctionAst;
-use naxus_syntax::parser::Parser;
-
-fn parse_source(script: &str) -> Result<Vec<FunctionAst>, (usize, &'static str)> {
-    let mut functions = Vec::new();
-    for (i, line) in script.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        match Parser::new(line).parse_top_level() {
-            Ok(f) => functions.push(f),
-            Err(err) => return Err((i + 1, err)),
-        }
-    }
-    if functions.is_empty() {
-        Err((0, "有効な文がありません"))
-    } else {
-        Ok(functions)
-    }
-}
+use naxus_syntax::load_program;
+use naxus_syntax::parser::parse_source_file;
+use naxus_syntax::Program;
 
 /// 既定: 入力パスを `out/` 以下にミラーした `.ll`（リポジトリ直下に出力しない）
 fn default_output_path(input: &Path) -> PathBuf {
@@ -37,20 +19,21 @@ fn default_output_path(input: &Path) -> PathBuf {
 }
 
 fn compile_to_ll(input: &Path, output: &Path) -> Result<(), &'static str> {
-    let script = fs::read_to_string(input).map_err(|_| "入力ファイルを読めません")?;
-    let functions = match parse_source(&script) {
-        Ok(f) => f,
-        Err((line, err)) => {
-            if line == 0 {
-                eprintln!("!> {}: {err}", input.display());
-            } else {
-                eprintln!("!> {}:{line}: {err}", input.display());
-            }
-            return Err("パースに失敗しました");
+    let program = match load_program(input) {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("!> {err}");
+            return Err("読み込みに失敗しました");
         }
     };
 
-    let ir = emit_module(&functions)?;
+    let ir = match emit_module(&program) {
+        Ok(ir) => ir,
+        Err(err) => {
+            eprintln!("!> codegen: {err}");
+            return Err("コード生成に失敗しました");
+        }
+    };
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent).map_err(|_| "出力ディレクトリを作れません")?;
     }
@@ -75,12 +58,19 @@ fn repl() {
         if matches!(trimmed, "quit" | "exit") {
             break;
         }
-        match parse_source(trimmed) {
-            Ok(fns) => match emit_module(&fns) {
-                Ok(ir) => print!("{ir}"),
-                Err(err) => eprintln!("!> {err}"),
+        let wrapped = format!("class App {{ run() {{ return {trimmed}; }} }}");
+        let prog = match parse_source_file(&wrapped) {
+            Ok(f) => Program {
+                items: vec![naxus_syntax::ast::TopLevel::Class(f.class)],
             },
-            Err((_, err)) => eprintln!("!> {err}"),
+            Err((_, err)) => {
+                eprintln!("!> {err}");
+                continue;
+            }
+        };
+        match emit_module(&prog) {
+            Ok(ir) => print!("{ir}"),
+            Err(err) => eprintln!("!> {err}"),
         }
     }
 }
@@ -91,8 +81,8 @@ fn print_usage() {
 naxus — `.nx` から LLVM IR を出力（コンパイラ本体は LLVM にリンクしない）
 
 使い方:
-  naxus compile <input.nx> [-o <output.ll>]
-  naxus compile examples/main.nx # → out/examples/main.ll（-o 省略時）
+  naxus compile <main.nx> [-o <output.ll>]
+  naxus compile examples/main.nx # エントリ固定・import で他 .nx を読む
 
 実行は LLVM ツール側（例: `mise run lli`）。"
     );

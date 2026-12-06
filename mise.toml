@@ -55,8 +55,23 @@ run = "cargo run --quiet -- compile examples/main.nx"
 [tasks.lli]
 description = "out/examples/main.ll を lli で実行（任意・JIT は LLVM ツール側）"
 depends = ["nx"]
-run = "lli out/examples/main.ll"
+run = """
+set -eu
+llvm-as -f out/examples/main.ll -o /dev/null
+echo 'llvm-as: OK'
+set +e
+lli out/examples/main.ll
+code=$?
+set -e
+echo "lli exit code: ${code}"
+test "${code}" -eq 6
+"""
 
 [tasks.test-nx]
-description = "examples/main.nx のコンパイルスモークテスト"
-run = "cargo run --quiet -- compile examples/main.nx && head -20 out/examples/main.ll"
+description = "examples/main.nx のコンパイルスモークテスト（ユーザー main の IR まで表示）"
+run = """
+set -eu
+cargo run --quiet -- compile examples/main.nx
+sed -n '/define double @__naxus_user_main/,/^}/p' out/examples/main.ll
+echo '=> s=1+2+3=6, max(6,5)=6（mise run lli → exit 6）'
+"""
