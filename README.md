@@ -67,10 +67,11 @@ class App {
 [`examples/sum-service.nx`](examples/sum-service.nx) に `class SumService` を定義。
 
 ```sh
-mise run nx
-cargo run --quiet -- graph examples/main.nx   # DI グラフ・配置見積もり
-mise run aot    # 推奨: ネイティブ実行（exit 6、console.log も動く）
-mise run lli    # JIT のみ（console.log を使う例ではシンボル不足になりうる）
+mise run build   # コンパイラ（Rust）を変えたあと
+mise run nx      # .nx → .ll（target/debug/naxus。無ければ build）
+mise run graph   # DI グラフ・配置見積もり
+mise run aot     # nx のあと clang → out/examples/main を実行（推奨）
+mise run lli     # llvm-as 検証のみ
 ```
 
 ## 言語（現状）
@@ -86,8 +87,8 @@ mise run lli    # JIT のみ（console.log を使う例ではシンボル不足�
 |--------|------|
 | `mise run doctor` | Rust / LLVM の確認 |
 | `mise run build` | `cargo build` |
-| `mise run nx` | `examples/main.nx` → `out/examples/main.ll` |
-| `mise run aot` | `clang` + `runtime/naxus_rt.c` で実行（exit 6） |
+| `mise run nx` | `examples/main.nx` → `out/examples/main.ll`（`cargo run` ではなくコンパイラ直叩き） |
+| `mise run aot` | `nx` + `clang` + `runtime/naxus_rt.c` → `out/examples/main`（exit 6） |
 | `mise run lli` | `llvm-as` + `lli`（console 未使用の IR 向け） |
 | `mise run test-nx` | コンパイルのスモークテスト |
 

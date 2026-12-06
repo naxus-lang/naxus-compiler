@@ -49,12 +49,20 @@ description = "コンパイラ全体を cargo check"
 run = "cargo check"
 
 [tasks.nx]
-description = "examples/main.nx を out/examples/main.ll にコンパイル"
-run = "cargo run --quiet -- compile examples/main.nx"
+description = "examples/main.nx → out/examples/main.ll（ビルド済みコンパイラ直叩き）"
+run = """
+set -eu
+if ! test -x target/debug/naxus; then cargo build -q; fi
+target/debug/naxus compile examples/main.nx
+"""
 
 [tasks.graph]
 description = "examples/main.nx の DI グラフとアリーナ見積もり"
-run = "cargo run --quiet -- graph examples/main.nx"
+run = """
+set -eu
+if ! test -x target/debug/naxus; then cargo build -q; fi
+target/debug/naxus graph examples/main.nx
+"""
 
 [tasks.aot]
 description = "examples を clang + runtime/naxus_rt.c でネイティブ実行（console.log 含む例向け）"
@@ -83,9 +91,9 @@ echo '=> console.log を含む例は mise run aot を使ってください'
 
 [tasks.test-nx]
 description = "examples/main.nx のコンパイルスモークテスト（ユーザー main の IR まで表示）"
+depends = ["nx"]
 run = """
 set -eu
-cargo run --quiet -- compile examples/main.nx
 sed -n '/define double @__naxus_user_main/,/^}/p' out/examples/main.ll
 echo '=> s=1+2+3=6（mise run aot → exit 6、console.log 6 を stdout）'
 """
