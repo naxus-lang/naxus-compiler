@@ -1,0 +1,43 @@
+# naxus — LLVM 言語開発用ツールチェーン（Rust + inkwell）
+#
+# クイックスタート:
+#   mise trust    # 初回のみ
+#   mise install
+#   mise run doctor
+
+[tools]
+rust = { version = "1.85.1", bump = false }
+
+[tools."github:llvm/llvm-project"]
+version = "20.1.8"
+version_prefix = "llvmorg-"
+strip_components = 1
+bin_path = "bin"
+bump = false
+
+[tools."github:llvm/llvm-project".platforms.macos-arm64]
+asset_pattern = "LLVM-20.1.8-macOS-ARM64.tar.xz"
+checksum = "sha256:a9a22f450d35f1f73cd61ab6a17c6f27d8f6051d56197395c1eb397f0c9bbec4"
+
+[env]
+LLVM_ROOT = { value = "{{ tools['github:llvm/llvm-project'].path }}", tools = true }
+LLVM_SYS_201_PREFIX = { value = "{{ env.LLVM_ROOT }}", tools = true }
+LIBCLANG_PATH = { value = "{{ env.LLVM_ROOT }}/lib", tools = true }
+DYLD_FALLBACK_LIBRARY_PATH = { value = "{{ env.LLVM_ROOT }}/lib", tools = true }
+
+[tasks.doctor]
+description = "ピン留めした Rust / LLVM / llvm-sys 環境を検証"
+run = """
+set -eu
+rustc --version | grep -q '1.85.1'
+cargo --version
+llvm-config --version | grep -q '20.1.8'
+test -n "${LLVM_SYS_201_PREFIX:-}"
+test -d "${LLVM_SYS_201_PREFIX}"
+echo "LLVM_SYS_201_PREFIX=${LLVM_SYS_201_PREFIX}"
+echo "doctor: OK"
+"""
+
+[tasks.env-print]
+description = "mise 環境変数の確認"
+run = "mise env"
