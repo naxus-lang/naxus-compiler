@@ -1,7 +1,11 @@
+[workspace]
+members = [".", "crates/naxus-syntax"]
+resolver = "2"
+
 [package]
 name = "naxus"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-inkwell = { version = "=0.11.0", features = ["llvm20-1-force-static"] }
+naxus-syntax = { path = "crates/naxus-syntax" }

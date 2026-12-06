@@ -1,69 +1,87 @@
 # naxus
 
-LLVM 上で動くプログラミング言語を Rust + [inkwell](https://github.com/TheDan64/inkwell) で作るためのリポジトリです。
+LLVM 上で動くプログラミング言語（Kaleidoscope 風）のコンパイラです。
+
+**naxus 本体（Rust）は LLVM にリンクしません。** `.nx` からテキストの LLVM IR（`.ll`）を出し、実行は mise 入りの `lli` / `clang` などに任せます（JIT もコンパイラに組み込まない）。
 
 ## 前提
 
 - [mise](https://mise.jdx.dev/) がインストール済みであること
-- 開発環境: **macOS Apple Silicon**（LLVM バイナリはこのプラットフォーム向けに pin しています）
-
-mise が未導入の場合:
-
-```sh
-curl https://mise.run | sh
-```
+- 開発環境: **macOS Apple Silicon**（LLVM バイナリはこのプラットフォーム向けに pin）
 
 ## ツールチェーン（バージョン固定）
 
-| ツール | バージョン | 設定 |
+| ツール | バージョン | 用途 |
 |--------|------------|------|
-| Rust | 1.88.0（inkwell 0.11 ビルドに必要） | [`mise.toml`](mise.toml) |
-| LLVM | 20.1.8 (`llvmorg-20.1.8`) | [`mise.toml`](mise.toml) |
-| inkwell | 0.11.0 + `llvm20-1` | [`Cargo.toml`](Cargo.toml) |
+| Rust | 1.88.0 | naxus コンパイラのビルド |
+| LLVM | 20.1.8 | `lli` / `clang` で `.ll` を実行・リンク（将来） |
 
-再現性のため [`mise.lock`](mise.lock) もリポジトリに含めています。バージョンを上げるときは `mise.toml` と `mise.lock` をセットで更新してください。
+[`mise.toml`](mise.toml) と [`mise.lock`](mise.lock) で固定しています。
 
 ## セットアップ
 
-プロジェクトルートで:
-
 ```sh
 mise trust    # 初回のみ
-mise install  # LLVM アーカイブは約 1.5GB のダウンロードがあります
+mise install
 mise run doctor
 ```
 
-シェルで常にツールを使うには `mise activate` を有効にするか、コマンドごとに `mise exec -- …` を使います。
-
-## ビルドと実行
+## コンパイラのビルド（速い）
 
 ```sh
-mise run build
-mise run run
+mise run check          # 構文クレートのみ（秒未満）
+mise run check-all      # コンパイラ全体（LLVM リンクなし）
+mise run build          # naxus 実行ファイル
 ```
 
-（`mise exec -- cargo build` / `cargo run` でも可）
+`cargo build` が 1〜2 分かかっていたのは **inkwell / 静的 LLVM リンク** の名残です。いまは **通常は数秒以内** です。`cargo clean` は滅多に不要です。
 
-mise が設定する主な環境変数:
+## `.nx` をコンパイルする
 
-- `LLVM_SYS_201_PREFIX` — 事前ビルド LLVM のルート（`llvm-sys` 用）
-- `LIBCLANG_PATH` — `${LLVM_ROOT}/lib`
-- `DYLD_FALLBACK_LIBRARY_PATH` — macOS での `libLLVM` 実行時解決
-- `RUSTFLAGS` — 静的 LLVM と同梱 `libc++` のリンク（`mise.toml` で設定）
+[`main.nx`](main.nx) の例:
+
+```nx
+def add(x y) x+y
+def main() add(1 2)
+```
+
+```sh
+mise run nx
+# → main.ll を生成
+
+mise run lli    # 任意: LLVM の lli で main.ll を実行
+```
+
+手動:
+
+```sh
+mise exec -- cargo run -- compile main.nx -o main.ll
+mise exec -- lli main.ll
+```
+
+## 言語（現状）
+
+[Kaleidoscope](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl01.html) 第2〜3章相当:
+
+- `def` / `extern`、四則演算、括弧、関数呼び出し
+- 仮引数・呼び出しは `add(1 2)` または `add(1, 2)` のように空白/カンマ区切り
 
 ## 便利なタスク
 
 | タスク | 説明 |
 |--------|------|
-| `mise run doctor` | Rust / LLVM / `LLVM_SYS_201_PREFIX` の検証 |
-| `mise run env-print` | `mise env` の表示 |
+| `mise run doctor` | Rust / LLVM の確認 |
 | `mise run build` | `cargo build` |
-| `mise run run` | 定数式 `1.0 + 2.0` の LLVM IR 生成と JIT デモ |
+| `mise run nx` | `main.nx` → `main.ll` |
+| `mise run lli` | `main.ll` を `lli` で実行 |
+| `mise run test-nx` | コンパイルのスモークテスト |
 
 ## 次のステップ
 
-- Kaleidoscope 風の字句・構文解析と `def` / 演算子の実装
+- `clang` でネイティブ実行ファイルへ（`main` の呼び出し規約など）
+- `if` / `for` / 組み込み関数
+- 将来必要なら inkwell / JIT を **別クレート** で
 
 ## `.gitignore`
 
-[gitignore.io](https://www.toptal.com/developers/gitignore?templates=windows,macos,linux,visualstudiocode,rust) のテンプレート（Windows / macOS / Linux / Visual Studio Code / Rust）から生成しています。
+[gitignore.io](https://www.toptal.com/developers/gitignore?templates=windows,macos,linux,visualstudiocode,rust) のテンプレートから生成しています。

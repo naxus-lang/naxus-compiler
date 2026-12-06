@@ -19,13 +19,7 @@ bump = false
 asset_pattern = "LLVM-20.1.8-macOS-ARM64.tar.xz"
 checksum = "sha256:a9a22f450d35f1f73cd61ab6a17c6f27d8f6051d56197395c1eb397f0c9bbec4"
 
-[env]
-LLVM_ROOT = { value = "{{ tools['github:llvm/llvm-project'].path }}", tools = true }
-LLVM_SYS_201_PREFIX = { value = "{{ env.LLVM_ROOT }}", tools = true }
-LIBCLANG_PATH = { value = "{{ env.LLVM_ROOT }}/lib", tools = true }
-DYLD_FALLBACK_LIBRARY_PATH = { value = "{{ env.LLVM_ROOT }}/lib", tools = true }
-# 公式 macOS tarball は静的 .a のみ。同梱 libc++ / libc++abi を明示的にリンクする。
-RUSTFLAGS = { value = "-L native={{ env.LLVM_ROOT }}/lib -C link-arg=-Wl,-rpath,{{ env.LLVM_ROOT }}/lib -C link-arg=-Wl,-force_load,{{ env.LLVM_ROOT }}/lib/libc++abi.a -C link-arg=-Wl,-force_load,{{ env.LLVM_ROOT }}/lib/libc++.a", tools = true }
+# LLVM は lli / clang 用。naxus コンパイラの Rust ビルドでは不要。
 
 [tasks.doctor]
 description = "ピン留めした Rust / LLVM / llvm-sys 環境を検証"
@@ -34,9 +28,7 @@ set -eu
 rustc --version | grep -q '1.88.0'
 cargo --version
 llvm-config --version | grep -q '20.1.8'
-test -n "${LLVM_SYS_201_PREFIX:-}"
-test -d "${LLVM_SYS_201_PREFIX}"
-echo "LLVM_SYS_201_PREFIX=${LLVM_SYS_201_PREFIX}"
+command -v lli
 echo "doctor: OK"
 """
 
@@ -48,6 +40,23 @@ run = "mise env"
 description = "naxus コンパイラ（Cargo）をビルド"
 run = "cargo build"
 
-[tasks.run]
-description = "最小 Kaleidoscope JIT デモを実行"
-run = "cargo run"
+[tasks.check]
+description = "構文クレートだけチェック（LLVM リンクなし・最速）"
+run = "cargo check -p naxus-syntax"
+
+[tasks.check-all]
+description = "コンパイラ全体を cargo check"
+run = "cargo check"
+
+[tasks.nx]
+description = "main.nx を main.ll にコンパイル"
+run = "cargo run --quiet -- compile main.nx"
+
+[tasks.lli]
+description = "main.ll を lli で実行（任意・JIT は LLVM ツール側）"
+depends = ["nx"]
+run = "lli main.ll"
+
+[tasks.test-nx]
+description = "compile main.nx のスモークテスト"
+run = "cargo run --quiet -- compile main.nx -o /tmp/naxus-test.ll && head -20 /tmp/naxus-test.ll"

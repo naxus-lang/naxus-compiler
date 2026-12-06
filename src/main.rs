@@ -1,79 +1,146 @@
-//! Kaleidoscope チュートリアル第3章相当の最小例:
-//! 定数式 `1.0 + 2.0` を LLVM IR に落として JIT 実行する。
+//! naxus: `.nx` → LLVM IR（`.ll`）。JIT は使わない。
 
-use inkwell::builder::Builder;
-use inkwell::context::Context;
-use inkwell::execution_engine::{ExecutionEngine, JitFunction};
-use inkwell::module::Module;
-use inkwell::values::FloatValue;
-use inkwell::OptimizationLevel;
+mod codegen;
 
-type ExprFn = unsafe extern "C" fn() -> f64;
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
-struct KaleidoscopeJit<'ctx> {
-    context: &'ctx Context,
-    module: Module<'ctx>,
-    builder: Builder<'ctx>,
-    execution_engine: ExecutionEngine<'ctx>,
-}
+use crate::codegen::emit_module;
+use naxus_syntax::ast::FunctionAst;
+use naxus_syntax::parser::Parser;
 
-impl KaleidoscopeJit<'_> {
-    fn compile_sum(&self, a: f64, b: f64) {
-        let f64_type = self.context.f64_type();
-        let function = self
-            .module
-            .add_function("expr", f64_type.fn_type(&[], false), None);
-        let entry = self.context.append_basic_block(function, "entry");
-        self.builder.position_at_end(entry);
-
-        let lhs = f64_type.const_float(a);
-        let rhs = f64_type.const_float(b);
-        let sum: FloatValue = self
-            .builder
-            .build_float_add(lhs, rhs, "sum")
-            .expect("float add");
-
-        self.builder
-            .build_return(Some(&sum))
-            .expect("return from expr");
-    }
-
-    fn verify_and_dump_ir(&self) {
-        if let Err(message) = self.module.verify() {
-            eprintln!("{message}");
-            panic!("LLVM module verification failed");
+fn parse_source(script: &str) -> Result<Vec<FunctionAst>, (usize, &'static str)> {
+    let mut functions = Vec::new();
+    for (i, line) in script.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
         }
-        eprintln!("--- LLVM IR ---");
-        self.module.print_to_stderr();
-    }
-
-    fn jit_expr(&self) -> JitFunction<'_, ExprFn> {
-        self.compile_sum(1.0, 2.0);
-        self.verify_and_dump_ir();
-        unsafe {
-            self.execution_engine
-                .get_function("expr")
-                .expect("JIT symbol `expr`")
+        match Parser::new(line).parse_top_level() {
+            Ok(f) => functions.push(f),
+            Err(err) => return Err((i + 1, err)),
         }
+    }
+    if functions.is_empty() {
+        Err((0, "有効な文がありません"))
+    } else {
+        Ok(functions)
     }
 }
 
-fn main() {
-    let context = Context::create();
-    let module = context.create_module("naxus");
-    let execution_engine = module
-        .create_jit_execution_engine(OptimizationLevel::None)
-        .expect("create JIT execution engine");
+fn default_output_path(input: &Path) -> PathBuf {
+    input.with_extension("ll")
+}
 
-    let jit = KaleidoscopeJit {
-        context: &context,
-        module,
-        builder: context.create_builder(),
-        execution_engine,
+fn compile_to_ll(input: &Path, output: &Path) -> Result<(), &'static str> {
+    let script = fs::read_to_string(input).map_err(|_| "入力ファイルを読めません")?;
+    let functions = match parse_source(&script) {
+        Ok(f) => f,
+        Err((line, err)) => {
+            if line == 0 {
+                eprintln!("!> {}: {err}", input.display());
+            } else {
+                eprintln!("!> {}:{line}: {err}", input.display());
+            }
+            return Err("パースに失敗しました");
+        }
     };
 
-    let expr = jit.jit_expr();
-    let result = unsafe { expr.call() };
-    println!("JIT result: {result}");
-    assert!((result - 3.0).abs() < f64::EPSILON);
+    let ir = emit_module(&functions)?;
+    fs::write(output, ir).map_err(|_| "出力ファイルを書けません")?;
+    eprintln!("wrote {}", output.display());
+    Ok(())
+}
+
+fn repl() {
+    eprintln!("REPL は未実装です。`naxus compile main.nx` を使ってください。");
+    loop {
+        print!("?> ");
+        io::stdout().flush().expect("stdout");
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line).is_err() {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if matches!(trimmed, "quit" | "exit") {
+            break;
+        }
+        match parse_source(trimmed) {
+            Ok(fns) => match emit_module(&fns) {
+                Ok(ir) => print!("{ir}"),
+                Err(err) => eprintln!("!> {err}"),
+            },
+            Err((_, err)) => eprintln!("!> {err}"),
+        }
+    }
+}
+
+fn print_usage() {
+    eprintln!(
+        "\
+naxus — `.nx` から LLVM IR を出力（コンパイラ本体は LLVM にリンクしない）
+
+使い方:
+  naxus compile <input.nx> [-o <output.ll>]
+  naxus compile main.nx          # → main.ll
+
+実行は LLVM ツール側（例: `mise run lli main.ll`）。"
+    );
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().collect();
+
+    if args.len() <= 1 || args.iter().any(|a| a == "-h" || a == "--help") {
+        print_usage();
+        return ExitCode::SUCCESS;
+    }
+
+    let command = args[1].as_str();
+    if command == "compile" {
+        let input = match args.get(2) {
+            Some(p) => PathBuf::from(p),
+            None => {
+                eprintln!("!> 入力 .nx を指定してください");
+                return ExitCode::FAILURE;
+            }
+        };
+        let output = if let Some(pos) = args.iter().position(|a| a == "-o" || a == "--output") {
+            args.get(pos + 1)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| default_output_path(&input))
+        } else {
+            default_output_path(&input)
+        };
+
+        return if compile_to_ll(&input, &output).is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
+    if command.ends_with(".nx") || Path::new(command).extension().is_some_and(|e| e == "nx") {
+        let input = PathBuf::from(command);
+        let output = default_output_path(&input);
+        return if compile_to_ll(&input, &output).is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
+    if command == "repl" {
+        repl();
+        return ExitCode::SUCCESS;
+    }
+
+    eprintln!("!> 未知のコマンドです。`naxus --help`");
+    ExitCode::FAILURE
 }
