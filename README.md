@@ -1,4 +1,8 @@
-# naxus
+# naxus-compiler
+
+[naxus-lang](https://github.com/naxus-lang) の **コンパイラリポジトリ**です。実行ファイル名は `naxus`。
+
+**設計・ADR・用語集**は別リポジトリ [**naxus-docs**](https://github.com/naxus-lang/naxus-docs) が正本です（[`docs/README.md`](docs/README.md)）。
 
 LLVM 上で動く小さな言語のコンパイラです。**表面構文は TypeScript / JavaScript に近い**ほうを目指しています（Kaleidoscope のチュートリアル実装をベースに IR を生成）。
 
@@ -120,6 +124,13 @@ class App {
 | `mise run aot` | `nx` + `clang` + `runtime/naxus_rt.c` → `out/examples/main`（exit 6） |
 | `mise run lli` | `llvm-as` + `lli`（console 未使用の IR 向け） |
 | `mise run test-nx` | コンパイルのスモークテスト |
+
+## 関連リポジトリ
+
+| リポジトリ | 役割 |
+|-----------|------|
+| [naxus-docs](https://github.com/naxus-lang/naxus-docs) | ADR、`design/`、エージェントスキル |
+| naxus-lsp | （未作成）Language Server |
 
 ## 次のステップ
 
