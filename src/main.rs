@@ -31,8 +31,9 @@ fn parse_source(script: &str) -> Result<Vec<FunctionAst>, (usize, &'static str)>
     }
 }
 
+/// 既定: 入力パスを `out/` 以下にミラーした `.ll`（リポジトリ直下に出力しない）
 fn default_output_path(input: &Path) -> PathBuf {
-    input.with_extension("ll")
+    PathBuf::from("out").join(input.with_extension("ll"))
 }
 
 fn compile_to_ll(input: &Path, output: &Path) -> Result<(), &'static str> {
@@ -50,13 +51,16 @@ fn compile_to_ll(input: &Path, output: &Path) -> Result<(), &'static str> {
     };
 
     let ir = emit_module(&functions)?;
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent).map_err(|_| "出力ディレクトリを作れません")?;
+    }
     fs::write(output, ir).map_err(|_| "出力ファイルを書けません")?;
     eprintln!("wrote {}", output.display());
     Ok(())
 }
 
 fn repl() {
-    eprintln!("REPL は未実装です。`naxus compile main.nx` を使ってください。");
+    eprintln!("REPL は未実装です。`naxus compile examples/main.nx` を使ってください。");
     loop {
         print!("?> ");
         io::stdout().flush().expect("stdout");
@@ -88,9 +92,9 @@ naxus — `.nx` から LLVM IR を出力（コンパイラ本体は LLVM にリ�
 
 使い方:
   naxus compile <input.nx> [-o <output.ll>]
-  naxus compile main.nx          # → main.ll
+  naxus compile examples/main.nx # → out/examples/main.ll（-o 省略時）
 
-実行は LLVM ツール側（例: `mise run lli main.ll`）。"
+実行は LLVM ツール側（例: `mise run lli`）。"
     );
 }
 

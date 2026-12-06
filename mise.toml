@@ -49,14 +49,14 @@ description = "コンパイラ全体を cargo check"
 run = "cargo check"
 
 [tasks.nx]
-description = "main.nx を main.ll にコンパイル"
-run = "cargo run --quiet -- compile main.nx"
+description = "examples/main.nx を out/examples/main.ll にコンパイル"
+run = "cargo run --quiet -- compile examples/main.nx"
 
 [tasks.lli]
-description = "main.ll を lli で実行（任意・JIT は LLVM ツール側）"
+description = "out/examples/main.ll を lli で実行（任意・JIT は LLVM ツール側）"
 depends = ["nx"]
-run = "lli main.ll"
+run = "lli out/examples/main.ll"
 
 [tasks.test-nx]
-description = "compile main.nx のスモークテスト"
-run = "cargo run --quiet -- compile main.nx -o /tmp/naxus-test.ll && head -20 /tmp/naxus-test.ll"
+description = "examples/main.nx のコンパイルスモークテスト"
+run = "cargo run --quiet -- compile examples/main.nx && head -20 out/examples/main.ll"

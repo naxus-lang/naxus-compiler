@@ -38,7 +38,12 @@ mise run build          # naxus 実行ファイル
 
 ## `.nx` をコンパイルする
 
-[`main.nx`](main.nx) の例:
+| 場所 | 役割 |
+|------|------|
+| [`examples/`](examples/) | サンプルなどの `.nx` ソース |
+| `out/` | コンパイル結果の `.ll`（`-o` 未指定時は入力パスをミラー。git 無視） |
+
+[`examples/main.nx`](examples/main.nx) の例:
 
 ```nx
 def add(x y) x+y
@@ -47,16 +52,16 @@ def main() add(1 2)
 
 ```sh
 mise run nx
-# → main.ll を生成
+# → out/examples/main.ll を生成（生成物は out/ 以下のみ）
 
-mise run lli    # 任意: LLVM の lli で main.ll を実行
+mise run lli    # 任意: LLVM の lli で実行
 ```
 
 手動:
 
 ```sh
-mise exec -- cargo run -- compile main.nx -o main.ll
-mise exec -- lli main.ll
+mise exec -- cargo run -- compile examples/main.nx
+mise exec -- lli out/examples/main.ll
 ```
 
 ## 言語（現状）
@@ -72,8 +77,8 @@ mise exec -- lli main.ll
 |--------|------|
 | `mise run doctor` | Rust / LLVM の確認 |
 | `mise run build` | `cargo build` |
-| `mise run nx` | `main.nx` → `main.ll` |
-| `mise run lli` | `main.ll` を `lli` で実行 |
+| `mise run nx` | `examples/main.nx` → `out/examples/main.ll` |
+| `mise run lli` | `out/examples/main.ll` を `lli` で実行 |
 | `mise run test-nx` | コンパイルのスモークテスト |
 
 ## 次のステップ

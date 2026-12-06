@@ -112,6 +112,7 @@ $RECYCLE.BIN/
 
 # --- naxus (mise / local overrides) ---
 mise.local.toml
+/out/
 
 
 # Added by cargo
