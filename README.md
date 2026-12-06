@@ -48,6 +48,7 @@ mise run build          # naxus 実行ファイル
 - 依存は **`import { SumService } from './sum-service.nx';`**。コンパイラは import をたどって読み込む。
 - **コンパイル時 DI**: `App` からコンストラクタ型をたどった閉包だけを new し、循環はコンパイルエラー。ランタイム DI コンテナはなし。
 - **DI の配置（既定）**: 1 回の **`malloc` アリーナ**に載せ、`App.run()` 後に `free`。`naxus graph` でグラフとバイト見積もり・スタック候補を表示。候補のときだけ `compile --di-stack` で従来のスタック `alloca` も可。
+- **`console.log(x)`** — TypeScript と同様の **組み込み**（`import` 不要）。いまは **`double` 1 引数**。実体は [`runtime/naxus_rt.c`](runtime/naxus_rt.c)（内部で `printf`）。**実行は `mise run aot`**（`lli` だけではランタイム未リンク）。
 
 [`examples/main.nx`](examples/main.nx):
 
@@ -68,12 +69,14 @@ class App {
 ```sh
 mise run nx
 cargo run --quiet -- graph examples/main.nx   # DI グラフ・配置見積もり
-mise run lli    # 終了コードが App.run() の戻り値（例: 6）
+mise run aot    # 推奨: ネイティブ実行（exit 6、console.log も動く）
+mise run lli    # JIT のみ（console.log を使う例ではシンボル不足になりうる）
 ```
 
 ## 言語（現状）
 
 - `import { Name } from './file.nx';` / `class` / `constructor(private x: Type)` / `this.field.method()`
+- **`console.log(expr);`** — 組み込み（クラス用 `import` とは別）
 - 文・式: `let` / `return` / `if` / C 風 `for`、`//` コメント
 - 数値は **すべて `double`**（コンストラクタの型名は DI 用）
 
@@ -84,14 +87,14 @@ mise run lli    # 終了コードが App.run() の戻り値（例: 6）
 | `mise run doctor` | Rust / LLVM の確認 |
 | `mise run build` | `cargo build` |
 | `mise run nx` | `examples/main.nx` → `out/examples/main.ll` |
-| `mise run lli` | `llvm-as` 検証 + `lli`（期待終了コードをチェック） |
+| `mise run aot` | `clang` + `runtime/naxus_rt.c` で実行（exit 6） |
+| `mise run lli` | `llvm-as` + `lli`（console 未使用の IR 向け） |
 | `mise run test-nx` | コンパイルのスモークテスト |
 
 ## 次のステップ
 
 - ライブラリ用の事前コンパイル・manifest（`naxus.toml`）
-- 型チェックの強化
-- `extern` と `clang` AOT
+- 型チェックの強化・`console.log` の複数引数
 
 ## `.gitignore`
 

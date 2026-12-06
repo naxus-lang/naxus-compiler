@@ -22,7 +22,8 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, &'st
 
     let mut out = String::from("; ModuleID = 'naxus'\nsource_filename = \"naxus\"\n\n");
     out.push_str("declare ptr @malloc(i64)\n");
-    out.push_str("declare void @free(ptr)\n\n");
+    out.push_str("declare void @free(ptr)\n");
+    out.push_str("declare void @naxus_console_log(double)\n\n");
 
     for item in &program.items {
         if let TopLevel::Function(f) = item {
@@ -534,6 +535,17 @@ impl FnEmit {
         Ok(None)
     }
 
+    fn emit_console_log(&mut self, args: &[Expr]) -> Result<String, &'static str> {
+        if args.len() != 1 {
+            return Err("console.log は引数 1 個（double）だけです");
+        }
+        let val = self.emit_expr(&args[0])?;
+        self.emit_line(format!("  call void @naxus_console_log(double {val})"));
+        let zero = self.fresh_tmp();
+        self.emit_line(format!("  {zero} = fadd double 0.0, 0.0"));
+        Ok(zero)
+    }
+
     fn emit_field_ptr(&mut self, object: &Expr, field: &str) -> Result<(String, String), &'static str> {
         let Some(ctx) = self.method_ctx.as_ref() else {
             return Err("フィールド参照はクラスメソッド内のみです");
@@ -585,6 +597,12 @@ impl FnEmit {
                 method,
                 args,
             } => {
+                if let Expr::Variable(name) = receiver.as_ref() {
+                    if name == "console" {
+                        return self.emit_console_log(args);
+                    }
+                    return Err("未定義の変数です");
+                }
                 let (recv_ptr, recv_class) = match receiver.as_ref() {
                     Expr::Field { object, field } => self.emit_field_ptr(object, field)?,
                     _ => return Err("メソッド呼び出しのレシーバが不正です"),

@@ -543,6 +543,20 @@ pub fn parse_source_file(source: &str) -> Result<SourceFile, (usize, &'static st
 mod tests {
     use super::*;
     #[test]
+    fn parse_console_log_in_method() {
+        let src = r#"
+class Foo {
+  run() {
+    console.log(1);
+    return 1;
+  }
+}
+"#;
+        let file = parse_source_file(src).expect("parse");
+        assert_eq!(file.class.name, "Foo");
+    }
+
+    #[test]
     fn parse_import_and_class() {
         let src = r#"
 import { SumService } from './sum-service.nx';

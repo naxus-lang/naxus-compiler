@@ -56,19 +56,29 @@ run = "cargo run --quiet -- compile examples/main.nx"
 description = "examples/main.nx の DI グラフとアリーナ見積もり"
 run = "cargo run --quiet -- graph examples/main.nx"
 
+[tasks.aot]
+description = "examples を clang + runtime/naxus_rt.c でネイティブ実行（console.log 含む例向け）"
+depends = ["nx"]
+run = """
+set -eu
+BIN=out/examples/main
+xcrun clang -Wno-override-module "$PWD/out/examples/main.ll" "$PWD/runtime/naxus_rt.c" -o "$BIN"
+set +e
+"$BIN"
+code=$?
+set -e
+echo "aot exit code: ${code}"
+test "${code}" -eq 6
+"""
+
 [tasks.lli]
-description = "out/examples/main.ll を lli で実行（任意・JIT は LLVM ツール側）"
+description = "out/examples/main.ll の llvm-as 検証（実行は mise run aot 推奨）"
 depends = ["nx"]
 run = """
 set -eu
 llvm-as -f out/examples/main.ll -o /dev/null
 echo 'llvm-as: OK'
-set +e
-lli out/examples/main.ll
-code=$?
-set -e
-echo "lli exit code: ${code}"
-test "${code}" -eq 6
+echo '=> console.log を含む例は mise run aot を使ってください'
 """
 
 [tasks.test-nx]
@@ -77,5 +87,5 @@ run = """
 set -eu
 cargo run --quiet -- compile examples/main.nx
 sed -n '/define double @__naxus_user_main/,/^}/p' out/examples/main.ll
-echo '=> s=1+2+3=6, max(6,5)=6（mise run lli → exit 6）'
+echo '=> s=1+2+3=6（mise run aot → exit 6、console.log 6 を stdout）'
 """
