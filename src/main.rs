@@ -8,17 +8,17 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::codegen::emit_module;
-use naxus_syntax::load_program;
-use naxus_syntax::parser::parse_source_file;
-use naxus_syntax::Program;
+use crate::codegen::{emit_module, DiStorage};
+use naxus_syntax::{
+    format_di_graph, load_program, parse_source_file, resolve, storage_report, Program,
+};
 
 /// 既定: 入力パスを `out/` 以下にミラーした `.ll`（リポジトリ直下に出力しない）
 fn default_output_path(input: &Path) -> PathBuf {
     PathBuf::from("out").join(input.with_extension("ll"))
 }
 
-fn compile_to_ll(input: &Path, output: &Path) -> Result<(), &'static str> {
+fn compile_to_ll(input: &Path, output: &Path, storage: DiStorage) -> Result<(), &'static str> {
     let program = match load_program(input) {
         Ok(p) => p,
         Err(err) => {
@@ -27,7 +27,25 @@ fn compile_to_ll(input: &Path, output: &Path) -> Result<(), &'static str> {
         }
     };
 
-    let ir = match emit_module(&program) {
+    if matches!(storage, DiStorage::Stack) {
+        let di = resolve(&program).map_err(|e| {
+            eprintln!("!> codegen: {e}");
+            "コード生成に失敗しました"
+        })?;
+        let report = storage_report(&di).map_err(|e| {
+            eprintln!("!> codegen: {e}");
+            "コード生成に失敗しました"
+        })?;
+        if !report.stack_candidate {
+            eprintln!(
+                ">! --di-stack: スタック配置は不可 — {}",
+                report.stack_note
+            );
+            return Err("スタック配置できません");
+        }
+    }
+
+    let ir = match emit_module(&program, storage) {
         Ok(ir) => ir,
         Err(err) => {
             eprintln!("!> codegen: {err}");
@@ -68,11 +86,21 @@ fn repl() {
                 continue;
             }
         };
-        match emit_module(&prog) {
+        match emit_module(&prog, DiStorage::Arena) {
             Ok(ir) => print!("{ir}"),
             Err(err) => eprintln!("!> {err}"),
         }
     }
+}
+
+fn graph_main(input: &Path) -> Result<(), ()> {
+    let program = load_program(input).map_err(|err| {
+        eprintln!("!> {err}");
+    })?;
+    let di = resolve(&program).map_err(|e| eprintln!("!> {e}"))?;
+    let report = storage_report(&di).map_err(|e| eprintln!("!> {e}"))?;
+    print!("{}", format_di_graph(&di, &report));
+    Ok(())
 }
 
 fn print_usage() {
@@ -81,8 +109,11 @@ fn print_usage() {
 naxus — `.nx` から LLVM IR を出力（コンパイラ本体は LLVM にリンクしない）
 
 使い方:
-  naxus compile <main.nx> [-o <output.ll>]
-  naxus compile examples/main.nx # エントリ固定・import で他 .nx を読む
+  naxus compile <main.nx> [-o <output.ll>] [--di-stack]
+  naxus graph <main.nx>          # DI グラフと配置見積もり
+
+DI オブジェクトの既定配置はヒープ・アリーナ。`naxus graph` でスタック候補を確認し、
+候補のときだけ `compile --di-stack` を指定できます。
 
 実行は LLVM ツール側（例: `mise run lli`）。"
     );
@@ -105,6 +136,12 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        let di_stack = args.iter().any(|a| a == "--di-stack");
+        let storage = if di_stack {
+            DiStorage::Stack
+        } else {
+            DiStorage::Arena
+        };
         let output = if let Some(pos) = args.iter().position(|a| a == "-o" || a == "--output") {
             args.get(pos + 1)
                 .map(PathBuf::from)
@@ -113,17 +150,31 @@ fn main() -> ExitCode {
             default_output_path(&input)
         };
 
-        return if compile_to_ll(&input, &output).is_ok() {
+        return if compile_to_ll(&input, &output, storage).is_ok() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
         };
     }
 
+    if command == "graph" {
+        let input = match args.get(2) {
+            Some(p) => PathBuf::from(p),
+            None => {
+                eprintln!("!> main.nx を指定してください");
+                return ExitCode::FAILURE;
+            }
+        };
+        return match graph_main(&input) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(()) => ExitCode::FAILURE,
+        };
+    }
+
     if command.ends_with(".nx") || Path::new(command).extension().is_some_and(|e| e == "nx") {
         let input = PathBuf::from(command);
         let output = default_output_path(&input);
-        return if compile_to_ll(&input, &output).is_ok() {
+        return if compile_to_ll(&input, &output, DiStorage::Arena).is_ok() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE

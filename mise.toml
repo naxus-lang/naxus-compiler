@@ -52,6 +52,10 @@ run = "cargo check"
 description = "examples/main.nx を out/examples/main.ll にコンパイル"
 run = "cargo run --quiet -- compile examples/main.nx"
 
+[tasks.graph]
+description = "examples/main.nx の DI グラフとアリーナ見積もり"
+run = "cargo run --quiet -- graph examples/main.nx"
+
 [tasks.lli]
 description = "out/examples/main.ll を lli で実行（任意・JIT は LLVM ツール側）"
 depends = ["nx"]

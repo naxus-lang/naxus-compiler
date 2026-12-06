@@ -6,11 +6,23 @@ use naxus_syntax::ast::{
     Block, ClassDecl, Expr, FunctionAst, Program, Stmt, TopLevel,
 };
 use naxus_syntax::di::{provider_order, resolve, ResolvedDi};
+use naxus_syntax::layout::arena_layout;
 
-pub fn emit_module(program: &Program) -> Result<String, &'static str> {
+#[derive(Debug, Clone, Copy, Default)]
+pub enum DiStorage {
+    /// 既定: 1 回の `malloc` で DI 閉包を載せ、`run` 後に `free`。
+    #[default]
+    Arena,
+    /// `naxus graph` で候補と判定されたときのみ `--di-stack` で選択可。
+    Stack,
+}
+
+pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, &'static str> {
     let di = resolve(program)?;
 
     let mut out = String::from("; ModuleID = 'naxus'\nsource_filename = \"naxus\"\n\n");
+    out.push_str("declare ptr @malloc(i64)\n");
+    out.push_str("declare void @free(ptr)\n\n");
 
     for item in &program.items {
         if let TopLevel::Function(f) = item {
@@ -28,7 +40,10 @@ pub fn emit_module(program: &Program) -> Result<String, &'static str> {
     out.push('\n');
     emit_class_methods(&mut out, &di)?;
     out.push('\n');
-    emit_bootstrap_main(&mut out, &di)?;
+    match storage {
+        DiStorage::Arena => emit_bootstrap_main_arena(&mut out, &di)?,
+        DiStorage::Stack => emit_bootstrap_main_stack(&mut out, &di)?,
+    }
     out.push('\n');
     out.push_str(emit_lli_exit_wrapper());
 
@@ -136,44 +151,96 @@ fn emit_class_method(class: &ClassDecl, method: &naxus_syntax::ast::MethodDecl) 
     Ok(s)
 }
 
-fn emit_bootstrap_main(out: &mut String, di: &ResolvedDi) -> Result<(), &'static str> {
+fn emit_bootstrap_main_arena(out: &mut String, di: &ResolvedDi) -> Result<(), &'static str> {
+    let order = provider_order(&di.providers, &di.classes)?;
+    let layout = arena_layout(di)?;
+    let mut s = String::from("define double @__naxus_user_main() {\nentry:\n");
+    s.push_str(&format!(
+        "  %arena = call ptr @malloc(i64 {})\n",
+        layout.total_bytes
+    ));
+
+    let mut instances: HashMap<String, String> = HashMap::new();
+    for slot in &layout.slots {
+        let inst = format!("%{}_inst", slot.name);
+        s.push_str(&format!(
+            "  {inst} = getelementptr i8, ptr %arena, i64 {}\n",
+            slot.offset
+        ));
+        instances.insert(slot.name.clone(), inst);
+    }
+    emit_inits_and_run(&mut s, &order, di, &instances)?;
+
+    s.push_str("  call void @free(ptr %arena)\n");
+    s.push_str("  ret double %ret\n}\n");
+    out.push_str(&s);
+    Ok(())
+}
+
+fn emit_bootstrap_main_stack(out: &mut String, di: &ResolvedDi) -> Result<(), &'static str> {
     let order = provider_order(&di.providers, &di.classes)?;
     let mut s = String::from("define double @__naxus_user_main() {\nentry:\n");
     let mut instances: HashMap<String, String> = HashMap::new();
 
     for class_name in &order {
-        let class = di.classes.get(class_name).expect("validated");
         let inst = format!("%{class_name}_inst");
         s.push_str(&format!(
             "  {inst} = alloca {}, align 8\n",
             type_name(class_name)
         ));
-        instances.insert(class_name.clone(), inst.clone());
-
-        let mut args = vec![format!("ptr {inst}")];
-        for dep in &class.ctor_params {
-            let dep_inst = instances
-                .get(&dep.type_name)
-                .ok_or("DI の依存解決に失敗しました")?;
-            args.push(format!("ptr {dep_inst}"));
-        }
-        s.push_str(&format!(
-            "  call void @{}({})\n",
-            init_symbol(class_name),
-            args.join(", ")
-        ));
+        instances.insert(class_name.clone(), inst);
     }
 
-    let entry_inst = instances
+    emit_inits_and_run(&mut s, &order, di, &instances)?;
+    s.push_str("  ret double %ret\n}\n");
+    out.push_str(&s);
+    Ok(())
+}
+
+fn emit_inits_and_run(
+    s: &mut String,
+    order: &[String],
+    di: &ResolvedDi,
+    instances: &HashMap<String, String>,
+) -> Result<(), &'static str> {
+    for class_name in order {
+        let class = di.classes.get(class_name).expect("validated");
+        let inst = instances
+            .get(class_name)
+            .ok_or("インスタンスがありません")?;
+        emit_init_call(s, class_name, class, inst, instances)?;
+    }
+
+    let entry_ptr = instances
         .get(&di.entry_class)
         .ok_or("エントリクラスのインスタンスがありません")?;
     s.push_str(&format!(
         "  %ret = call double @{}(ptr {})\n",
         method_symbol(&di.entry_class, &di.entry_method),
-        entry_inst
+        entry_ptr
     ));
-    s.push_str("  ret double %ret\n}\n");
-    out.push_str(&s);
+    Ok(())
+}
+
+fn emit_init_call(
+    s: &mut String,
+    class_name: &str,
+    class: &ClassDecl,
+    inst_ptr: &str,
+    instances: &HashMap<String, String>,
+) -> Result<(), &'static str> {
+    let mut args = vec![format!("ptr {inst_ptr}")];
+    for dep in &class.ctor_params {
+        let dep_ptr = instances
+            .get(&dep.type_name)
+            .ok_or("DI の依存解決に失敗しました")?;
+        args.push(format!("ptr {dep_ptr}"));
+    }
+    s.push_str(&format!(
+        "  call void @{}({})\n",
+        init_symbol(class_name),
+        args.join(", ")
+    ));
     Ok(())
 }
 

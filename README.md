@@ -47,6 +47,7 @@ mise run build          # naxus 実行ファイル
 - **1 ファイル 1 クラス**。ファイル名は kebab-case（例: `sum-service.nx`）、クラス名は PascalCase（`SumService`）。
 - 依存は **`import { SumService } from './sum-service.nx';`**。コンパイラは import をたどって読み込む。
 - **コンパイル時 DI**: `App` からコンストラクタ型をたどった閉包だけを new し、循環はコンパイルエラー。ランタイム DI コンテナはなし。
+- **DI の配置（既定）**: 1 回の **`malloc` アリーナ**に載せ、`App.run()` 後に `free`。`naxus graph` でグラフとバイト見積もり・スタック候補を表示。候補のときだけ `compile --di-stack` で従来のスタック `alloca` も可。
 
 [`examples/main.nx`](examples/main.nx):
 
@@ -66,6 +67,7 @@ class App {
 
 ```sh
 mise run nx
+cargo run --quiet -- graph examples/main.nx   # DI グラフ・配置見積もり
 mise run lli    # 終了コードが App.run() の戻り値（例: 6）
 ```
 
