@@ -18,44 +18,41 @@ fn default_output_path(input: &Path) -> PathBuf {
     PathBuf::from("out").join(input.with_extension("ll"))
 }
 
-fn compile_to_ll(input: &Path, output: &Path, storage: DiStorage) -> Result<(), &'static str> {
-    let program = match load_program(input) {
-        Ok(p) => p,
-        Err(err) => {
-            eprintln!("!> {err}");
-            return Err("読み込みに失敗しました");
-        }
-    };
+fn compile_to_ll(input: &Path, output: &Path, storage: DiStorage) -> Result<(), String> {
+    let program = load_program(input).map_err(|err| {
+        eprintln!("!> {err}");
+        err
+    })?;
 
     if matches!(storage, DiStorage::Stack) {
         let di = resolve(&program).map_err(|e| {
-            eprintln!("!> codegen: {e}");
-            "コード生成に失敗しました"
+            eprintln!("!> {e}");
+            e
         })?;
         let report = storage_report(&di).map_err(|e| {
-            eprintln!("!> codegen: {e}");
-            "コード生成に失敗しました"
+            eprintln!("!> {e}");
+            e
         })?;
         if !report.stack_candidate {
             eprintln!(
                 ">! --di-stack: スタック配置は不可 — {}",
                 report.stack_note
             );
-            return Err("スタック配置できません");
+            return Err(format!(
+                "スタック配置できません: {}",
+                report.stack_note
+            ));
         }
     }
 
-    let ir = match emit_module(&program, storage) {
-        Ok(ir) => ir,
-        Err(err) => {
-            eprintln!("!> codegen: {err}");
-            return Err("コード生成に失敗しました");
-        }
-    };
+    let ir = emit_module(&program, storage).map_err(|err| {
+        eprintln!("!> {err}");
+        err
+    })?;
     if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent).map_err(|_| "出力ディレクトリを作れません")?;
+        fs::create_dir_all(parent).map_err(|_| "出力ディレクトリを作れません".to_string())?;
     }
-    fs::write(output, ir).map_err(|_| "出力ファイルを書けません")?;
+    fs::write(output, ir).map_err(|_| "出力ファイルを書けません".to_string())?;
     eprintln!("wrote {}", output.display());
     Ok(())
 }

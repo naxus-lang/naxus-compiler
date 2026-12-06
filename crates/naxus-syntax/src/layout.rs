@@ -38,7 +38,7 @@ pub fn class_object_size(class: &ClassDecl) -> u64 {
     }
 }
 
-pub fn arena_layout(di: &ResolvedDi) -> Result<ArenaLayout, &'static str> {
+pub fn arena_layout(di: &ResolvedDi) -> Result<ArenaLayout, String> {
     let order = provider_order(&di.providers, &di.classes)?;
     let mut offset = 0u64;
     let mut slots = Vec::new();
@@ -57,7 +57,7 @@ pub fn arena_layout(di: &ResolvedDi) -> Result<ArenaLayout, &'static str> {
     Ok(ArenaLayout { slots, total_bytes })
 }
 
-pub fn storage_report(di: &ResolvedDi) -> Result<StorageReport, &'static str> {
+pub fn storage_report(di: &ResolvedDi) -> Result<StorageReport, String> {
     let layout = arena_layout(di)?;
     let (stack_candidate, stack_note) = if layout.total_bytes > STACK_CANDIDATE_LIMIT {
         (

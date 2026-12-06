@@ -17,7 +17,7 @@ pub enum DiStorage {
     Stack,
 }
 
-pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, &'static str> {
+pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, String> {
     let di = resolve(program)?;
 
     let mut out = String::from("; ModuleID = 'naxus'\nsource_filename = \"naxus\"\n\n");
@@ -63,7 +63,7 @@ fn init_symbol(class: &str) -> String {
     format!("{class}_init")
 }
 
-fn emit_class_types(out: &mut String, di: &ResolvedDi) -> Result<(), &'static str> {
+fn emit_class_types(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
     for name in &di.providers {
         let class = di.classes.get(name).expect("validated");
         let n = class.ctor_params.len();
@@ -79,7 +79,7 @@ fn emit_class_types(out: &mut String, di: &ResolvedDi) -> Result<(), &'static st
     Ok(())
 }
 
-fn emit_class_methods(out: &mut String, di: &ResolvedDi) -> Result<(), &'static str> {
+fn emit_class_methods(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
     for name in &di.providers {
         let class = di.classes.get(name).expect("validated");
         out.push_str(&emit_class_init(class)?);
@@ -92,7 +92,7 @@ fn emit_class_methods(out: &mut String, di: &ResolvedDi) -> Result<(), &'static 
     Ok(())
 }
 
-fn emit_class_init(class: &ClassDecl) -> Result<String, &'static str> {
+fn emit_class_init(class: &ClassDecl) -> Result<String, String> {
     let mut params = vec!["ptr %this".to_string()];
     for (i, p) in class.ctor_params.iter().enumerate() {
         params.push(format!("ptr %{}", p.name));
@@ -117,7 +117,7 @@ fn emit_class_init(class: &ClassDecl) -> Result<String, &'static str> {
     Ok(s)
 }
 
-fn emit_class_method(class: &ClassDecl, method: &naxus_syntax::ast::MethodDecl) -> Result<String, &'static str> {
+fn emit_class_method(class: &ClassDecl, method: &naxus_syntax::ast::MethodDecl) -> Result<String, String> {
     let mut param_names = vec!["this".to_string()];
     param_names.extend(method.params.iter().cloned());
 
@@ -137,7 +137,7 @@ fn emit_class_method(class: &ClassDecl, method: &naxus_syntax::ast::MethodDecl) 
     );
     emit.emit_block(&method.body, false)?;
     if !emit.returned {
-        return Err("メソッドは return で終わる必要があります");
+        return Err("メソッドは return で終わる必要があります".to_string());
     }
     let mut s = format!(
         "define double @{}(ptr %this",
@@ -152,7 +152,7 @@ fn emit_class_method(class: &ClassDecl, method: &naxus_syntax::ast::MethodDecl) 
     Ok(s)
 }
 
-fn emit_bootstrap_main_arena(out: &mut String, di: &ResolvedDi) -> Result<(), &'static str> {
+fn emit_bootstrap_main_arena(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
     let order = provider_order(&di.providers, &di.classes)?;
     let layout = arena_layout(di)?;
     let mut s = String::from("define double @__naxus_user_main() {\nentry:\n");
@@ -178,7 +178,7 @@ fn emit_bootstrap_main_arena(out: &mut String, di: &ResolvedDi) -> Result<(), &'
     Ok(())
 }
 
-fn emit_bootstrap_main_stack(out: &mut String, di: &ResolvedDi) -> Result<(), &'static str> {
+fn emit_bootstrap_main_stack(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
     let order = provider_order(&di.providers, &di.classes)?;
     let mut s = String::from("define double @__naxus_user_main() {\nentry:\n");
     let mut instances: HashMap<String, String> = HashMap::new();
@@ -203,18 +203,18 @@ fn emit_inits_and_run(
     order: &[String],
     di: &ResolvedDi,
     instances: &HashMap<String, String>,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     for class_name in order {
         let class = di.classes.get(class_name).expect("validated");
         let inst = instances
             .get(class_name)
-            .ok_or("インスタンスがありません")?;
+            .ok_or_else(|| "インスタンスがありません".to_string())?;
         emit_init_call(s, class_name, class, inst, instances)?;
     }
 
     let entry_ptr = instances
         .get(&di.entry_class)
-        .ok_or("エントリクラスのインスタンスがありません")?;
+        .ok_or_else(|| "エントリクラスのインスタンスがありません".to_string())?;
     s.push_str(&format!(
         "  %ret = call double @{}(ptr {})\n",
         method_symbol(&di.entry_class, &di.entry_method),
@@ -229,12 +229,12 @@ fn emit_init_call(
     class: &ClassDecl,
     inst_ptr: &str,
     instances: &HashMap<String, String>,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     let mut args = vec![format!("ptr {inst_ptr}")];
     for dep in &class.ctor_params {
         let dep_ptr = instances
             .get(&dep.type_name)
-            .ok_or("DI の依存解決に失敗しました")?;
+            .ok_or_else(|| "DI の依存解決に失敗しました".to_string())?;
         args.push(format!("ptr {dep_ptr}"));
     }
     s.push_str(&format!(
@@ -255,7 +255,7 @@ entry:\n\
 }\n"
 }
 
-fn emit_declare_fn(func: &FunctionAst) -> Result<String, &'static str> {
+fn emit_declare_fn(func: &FunctionAst) -> Result<String, String> {
     Ok(format!(
         "declare double @{}({})",
         llvm_fn_name(&func.name),
@@ -263,12 +263,15 @@ fn emit_declare_fn(func: &FunctionAst) -> Result<String, &'static str> {
     ))
 }
 
-fn emit_define_fn(func: &FunctionAst) -> Result<String, &'static str> {
-    let body = func.body.as_ref().ok_or("関数本体がありません")?;
+fn emit_define_fn(func: &FunctionAst) -> Result<String, String> {
+    let body = func
+        .body
+        .as_ref()
+        .ok_or_else(|| "関数本体がありません".to_string())?;
     let mut ctx = FnEmit::new_fn(&func.params);
     ctx.emit_block(body, false)?;
     if !ctx.returned {
-        return Err("関数は return で終わる必要があります");
+        return Err("関数は return で終わる必要があります".to_string());
     }
     let mut s = format!(
         "define double @{}({}) {{\n",
@@ -395,7 +398,7 @@ impl FnEmit {
         out
     }
 
-    fn declare_local(&mut self, name: &str, init: Option<&Expr>) -> Result<(), &'static str> {
+    fn declare_local(&mut self, name: &str, init: Option<&Expr>) -> Result<(), String> {
         let ptr = self.fresh_tmp();
         self.entry_allocas
             .push(format!("  {ptr} = alloca double, align 8"));
@@ -407,7 +410,7 @@ impl FnEmit {
         Ok(())
     }
 
-    fn emit_block(&mut self, block: &Block, tail_expr_ok: bool) -> Result<Option<String>, &'static str> {
+    fn emit_block(&mut self, block: &Block, tail_expr_ok: bool) -> Result<Option<String>, String> {
         let mut last_val = None;
         for stmt in &block.stmts {
             if self.returned {
@@ -418,7 +421,7 @@ impl FnEmit {
         Ok(if tail_expr_ok { last_val } else { None })
     }
 
-    fn emit_stmt(&mut self, stmt: &Stmt) -> Result<Option<String>, &'static str> {
+    fn emit_stmt(&mut self, stmt: &Stmt) -> Result<Option<String>, String> {
         match stmt {
             Stmt::Let { name, init } => {
                 self.declare_local(name, init.as_ref())?;
@@ -451,7 +454,7 @@ impl FnEmit {
         cond: &Expr,
         then_branch: &Block,
         else_branch: Option<&Block>,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<Option<String>, String> {
         let cond_v = self.emit_expr(cond)?;
         let cmp = self.fresh_tmp();
         self.emit_line(format!(
@@ -495,7 +498,7 @@ impl FnEmit {
         cond: Option<&Expr>,
         step: Option<&Expr>,
         body: &Block,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<Option<String>, String> {
         if let Some(init_stmt) = init {
             self.emit_stmt(init_stmt)?;
         }
@@ -535,9 +538,9 @@ impl FnEmit {
         Ok(None)
     }
 
-    fn emit_console_log(&mut self, args: &[Expr]) -> Result<String, &'static str> {
+    fn emit_console_log(&mut self, args: &[Expr]) -> Result<String, String> {
         if args.len() != 1 {
-            return Err("console.log は引数 1 個（double）だけです");
+            return Err("console.log は引数 1 個（double）だけです（例: console.log(x);）".to_string());
         }
         let val = self.emit_expr(&args[0])?;
         self.emit_line(format!("  call void @naxus_console_log(double {val})"));
@@ -546,17 +549,17 @@ impl FnEmit {
         Ok(zero)
     }
 
-    fn emit_field_ptr(&mut self, object: &Expr, field: &str) -> Result<(String, String), &'static str> {
+    fn emit_field_ptr(&mut self, object: &Expr, field: &str) -> Result<(String, String), String> {
         let Some(ctx) = self.method_ctx.as_ref() else {
-            return Err("フィールド参照はクラスメソッド内のみです");
+            return Err("フィールド参照はクラスメソッド内のみです".to_string());
         };
         if !matches!(object, Expr::This) {
-            return Err("this.x のみ対応しています");
+            return Err("this.x のみ対応しています".to_string());
         }
         let (index, type_name) = ctx
             .fields
             .get(field)
-            .ok_or("未知のフィールドです")?
+            .ok_or_else(|| format!("未知のフィールドです: {field}"))?
             .clone();
         let owner = ctx.class_name.clone();
         let gep = self.fresh_tmp();
@@ -569,7 +572,7 @@ impl FnEmit {
         Ok((loaded, type_name.clone()))
     }
 
-    fn emit_expr(&mut self, expr: &Expr) -> Result<String, &'static str> {
+    fn emit_expr(&mut self, expr: &Expr) -> Result<String, String> {
         match expr {
             Expr::Number(n) => Ok(format_float(*n)),
             Expr::This => Ok("%this".to_string()),
@@ -585,7 +588,7 @@ impl FnEmit {
                     self.emit_line(format!("  {tmp} = load double, ptr {ptr}, align 8"));
                     Ok(tmp)
                 } else {
-                    Err("未定義の変数です")
+                    Err(format!("未定義の変数です: {name}"))
                 }
             }
             Expr::Field { object, field } => {
@@ -599,13 +602,18 @@ impl FnEmit {
             } => {
                 if let Expr::Variable(name) = receiver.as_ref() {
                     if name == "console" {
+                        if method != "log" {
+                            return Err(format!(
+                                "console.{method} は未対応です。組み込みは console.log(expr) のみです（import 不要）"
+                            ));
+                        }
                         return self.emit_console_log(args);
                     }
-                    return Err("未定義の変数です");
+                    return Err(format!("未定義の変数です: {name}"));
                 }
                 let (recv_ptr, recv_class) = match receiver.as_ref() {
                     Expr::Field { object, field } => self.emit_field_ptr(object, field)?,
-                    _ => return Err("メソッド呼び出しのレシーバが不正です"),
+                    _ => return Err("メソッド呼び出しのレシーバが不正です（this.フィールド.method() を想定）".to_string()),
                 };
                 let mut arg_vals = vec![format!("ptr {recv_ptr}")];
                 for arg in args {
@@ -652,7 +660,7 @@ impl FnEmit {
         cond: &Expr,
         then_expr: &Expr,
         else_expr: &Expr,
-    ) -> Result<String, &'static str> {
+    ) -> Result<String, String> {
         let cond_val = self.emit_expr(cond)?;
         let cmp = self.fresh_tmp();
         self.emit_line(format!(
@@ -684,7 +692,7 @@ impl FnEmit {
         op: &str,
         left: &Expr,
         right: &Expr,
-    ) -> Result<String, &'static str> {
+    ) -> Result<String, String> {
         let lhs = self.emit_expr(left)?;
         let rhs = self.emit_expr(right)?;
         if let Some(pred) = fcmp_predicate(op) {
@@ -699,25 +707,27 @@ impl FnEmit {
             "-" => "fsub",
             "*" => "fmul",
             "/" => "fdiv",
-            _ => return Err("未対応の二項演算子です"),
+            _ => return Err("未対応の二項演算子です".to_string()),
         };
         let tmp = self.fresh_tmp();
         self.emit_line(format!("  {tmp} = {inst} double {lhs}, {rhs}"));
         Ok(tmp)
     }
 
-    fn emit_assign(&mut self, name: &str, value: &Expr) -> Result<String, &'static str> {
+    fn emit_assign(&mut self, name: &str, value: &Expr) -> Result<String, String> {
         if name == "this" {
-            return Err("this への代入はできません");
+            return Err("this への代入はできません".to_string());
         }
         if self.param_names.contains_key(name) && !self.local_allocas.contains_key(name) {
-            return Err("引数への代入はできません");
+            return Err("引数への代入はできません".to_string());
         }
         let ptr = self
             .local_allocas
             .get(name)
             .cloned()
-            .ok_or("代入先の変数がありません（先に let で宣言してください）")?;
+            .ok_or_else(|| {
+                format!("代入先の変数がありません（先に let {name} = … で宣言してください）")
+            })?;
         let v = self.emit_expr(value)?;
         self.emit_line(format!("  store double {v}, ptr {ptr}, align 8"));
         Ok(v)

@@ -1,0 +1,59 @@
+//! 一時プロジェクト用ヘルパ（統合テスト）。
+
+use std::path::{Path, PathBuf};
+
+pub struct TempNx {
+    pub dir: PathBuf,
+}
+
+impl TempNx {
+    pub fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "naxus-syntax-test-{}-{}-{}",
+            label,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        Self { dir }
+    }
+
+    pub fn write(&self, rel: &str, source: &str) -> PathBuf {
+        let path = self.dir.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create parent");
+        }
+        std::fs::write(&path, source).expect("write nx file");
+        path
+    }
+
+    pub fn main_path(&self) -> PathBuf {
+        self.dir.join("main.nx")
+    }
+}
+
+impl Drop for TempNx {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// 部分文字列をすべて含むことを明示する。
+pub fn assert_err_contains(err: &str, needles: &[&str]) {
+    for needle in needles {
+        assert!(
+            err.contains(needle),
+            "error should contain {needle:?}\nfull message:\n{err}"
+        );
+    }
+}
+
+pub fn assert_load_err(main: &Path, needles: &[&str]) -> String {
+    let err = naxus_syntax::load_program(main).expect_err("expected load_program to fail");
+    assert_err_contains(&err, needles);
+    err
+}

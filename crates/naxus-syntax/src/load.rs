@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::ast::{ClassDecl, Program, TopLevel};
-use crate::naming::kebab_stem_to_class;
+use crate::naming::{class_to_kebab_stem, kebab_stem_to_class};
 use crate::parser::parse_source_file;
 
 const ENTRY_CLASS: &str = "App";
@@ -22,8 +22,10 @@ pub fn load_program(entry: &Path) -> Result<Program, String> {
     }
 
     let mut classes: HashMap<String, ClassDecl> = HashMap::new();
+    let mut class_files: HashMap<String, PathBuf> = HashMap::new();
     let mut visiting: HashSet<PathBuf> = HashSet::new();
-    load_file(&entry, &mut classes, &mut visiting)?;
+    load_file(&entry, &mut classes, &mut class_files, &mut visiting)?;
+    validate_ctor_dependencies(&classes, &class_files)?;
 
     let app = classes
         .get(ENTRY_CLASS)
@@ -49,6 +51,7 @@ fn class_name(item: &TopLevel) -> &str {
 fn load_file(
     path: &Path,
     classes: &mut HashMap<String, ClassDecl>,
+    class_files: &mut HashMap<String, PathBuf>,
     visiting: &mut HashSet<PathBuf>,
 ) -> Result<(), String> {
     let canonical = path
@@ -56,7 +59,10 @@ fn load_file(
         .map_err(|_| format!("ファイルを解決できません: {}", path.display()))?;
 
     if !visiting.insert(canonical.clone()) {
-        return Err(format!("import に循環があります: {}", path.display()));
+        return Err(format!(
+            "{}: import に循環があります（同じ .nx を import 経路で二度たどっています）",
+            path.display()
+        ));
     }
 
     let source = std::fs::read_to_string(&canonical)
@@ -75,7 +81,9 @@ fn load_file(
         return Err(format!("クラス名が重複しています: {}", unit.class.name));
     }
 
-    classes.insert(unit.class.name.clone(), unit.class);
+    let class_name = unit.class.name.clone();
+    classes.insert(class_name.clone(), unit.class);
+    class_files.insert(class_name, canonical.clone());
 
     for import in unit.imports {
         let resolved = resolve_import_path(&canonical, &import.path)?;
@@ -83,12 +91,13 @@ fn load_file(
         for name in &import.names {
             if name != &expected {
                 return Err(format!(
-                    "{}: import {{ {name} }} は {expected} と一致させてください",
-                    path.display()
+                    "{}: import {{ {name} }} はファイル名に対応する {expected} と一致させてください（例: import {{ {expected} }} from './{}.nx';）",
+                    path.display(),
+                    class_to_kebab_stem(&expected)
                 ));
             }
         }
-        load_file(&resolved, classes, visiting)?;
+        load_file(&resolved, classes, class_files, visiting)?;
     }
 
     visiting.remove(&canonical);
@@ -144,8 +153,37 @@ fn resolve_import_path(from_file: &Path, import_path: &str) -> Result<PathBuf, S
     let parent = from_file
         .parent()
         .ok_or_else(|| "import の基準ディレクトリがありません".to_string())?;
-    parent
-        .join(import_path)
+    let candidate = parent.join(import_path);
+    candidate
         .canonicalize()
-        .map_err(|_| format!("import を解決できません: {import_path}"))
+        .map_err(|_| {
+            format!(
+                "{}: import を解決できません: '{import_path}'（{} が見つかりません。`.nx` 拡張子と相対パスを確認してください）",
+                from_file.display(),
+                candidate.display()
+            )
+        })
+}
+
+fn validate_ctor_dependencies(
+    classes: &HashMap<String, ClassDecl>,
+    class_files: &HashMap<String, PathBuf>,
+) -> Result<(), String> {
+    for (owner, class) in classes {
+        for param in &class.ctor_params {
+            if classes.contains_key(&param.type_name) {
+                continue;
+            }
+            let from = class_files
+                .get(owner)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| owner.clone());
+            let stem = class_to_kebab_stem(&param.type_name);
+            return Err(format!(
+                "{from}: コンストラクタの型 {ty} がプログラムにありません。`import {{ {ty} }} from './{stem}.nx';` を追加するか、import パスを確認してください",
+                ty = param.type_name
+            ));
+        }
+    }
+    Ok(())
 }

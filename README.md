@@ -26,13 +26,38 @@ mise install
 mise run doctor
 ```
 
-## コンパイラのビルド（速い）
+## 開発フロー
+
+### いつ何をするか
+
+| 触っているもの | やること |
+|----------------|----------|
+| **`.nx` だけ**（`examples/` など） | `mise run nx` → 必要なら `mise run aot` |
+| **コンパイラ（Rust）** | `mise run check` または `mise run check-all` → `mise run build` → `mise run test-nx` / `mise run aot` |
+| **DI 配置を確認** | `mise run graph`（`--di-stack` を試す前に） |
+
+`mise run nx` / `graph` / `test-nx` は **`target/debug/naxus` を直叩き**します。実行ファイルが無ければ自動で `cargo build` します。コンパイラ本体の変更のたびに `cargo run` で再コンパイルし直す必要はありません。
+
+**おすすめの一周（サンプル）**
+
+```sh
+mise run build          # コンパイラを変えたあと
+mise run nx             # examples/main.nx → out/examples/main.ll
+mise run aot            # nx + clang + runtime → ./out/examples/main（exit 6、stdout に 6）
+```
+
+`console.log` を使う例はランタイムリンクが必要なので **AOT（`mise run aot`）を推奨**します。`mise run lli` は `console` 未使用の IR 向けのスモーク用途です。
+
+### コンパイラのビルド（速い）
 
 ```sh
 mise run check          # 構文クレートのみ（秒未満）
 mise run check-all      # コンパイラ全体（LLVM リンクなし）
 mise run build          # naxus 実行ファイル
+cargo test -p naxus-syntax --test errors   # 診断メッセージの回帰（tests/errors.rs）
 ```
+
+**`cargo clean` は通常不要**です。字句・構文だけ触るときは `mise run check` で十分速いです。
 
 ## `.nx` をコンパイルする
 
@@ -47,8 +72,19 @@ mise run build          # naxus 実行ファイル
 - **1 ファイル 1 クラス**。ファイル名は kebab-case（例: `sum-service.nx`）、クラス名は PascalCase（`SumService`）。
 - 依存は **`import { SumService } from './sum-service.nx';`**。コンパイラは import をたどって読み込む。
 - **コンパイル時 DI**: `App` からコンストラクタ型をたどった閉包だけを new し、循環はコンパイルエラー。ランタイム DI コンテナはなし。
-- **DI の配置（既定）**: 1 回の **`malloc` アリーナ**に載せ、`App.run()` 後に `free`。`naxus graph` でグラフとバイト見積もり・スタック候補を表示。候補のときだけ `compile --di-stack` で従来のスタック `alloca` も可。
+- **DI の配置（既定）**: 1 回の **`malloc` アリーナ**に載せ、`App.run()` 後に `free`。`mise run graph` でグラフとバイト見積もり・スタック候補を表示。候補のときだけ `compile --di-stack` で従来のスタック `alloca` も可。
 - **`console.log(x)`** — TypeScript と同様の **組み込み**（`import` 不要）。いまは **`double` 1 引数**。実体は [`runtime/naxus_rt.c`](runtime/naxus_rt.c)（内部で `printf`）。**実行は `mise run aot`**（`lli` だけではランタイム未リンク）。
+
+**よく出るエラー（`!> …`）**
+
+| メッセージの例 | 対処 |
+|----------------|------|
+| `コンストラクタの型 X がプログラムにありません` | 表示される `import { X } from './….nx';` をそのファイルに追加 |
+| `import を解決できません` | 相対パス・`.nx` 拡張子・ファイルの有無を確認 |
+| `import { Foo } は … と一致させてください` | kebab ファイル名に対応する PascalCase 名で import |
+| `DI グラフに循環があります: A → B → A` | ctor 依存の輪をどこかで切る |
+| `console.foo は未対応` | 組み込みは **`console.log(expr)` のみ** |
+| `path:行: …` | そのファイルの該当行の構文を修正 |
 
 [`examples/main.nx`](examples/main.nx):
 
@@ -66,14 +102,6 @@ class App {
 
 [`examples/sum-service.nx`](examples/sum-service.nx) に `class SumService` を定義。
 
-```sh
-mise run build   # コンパイラ（Rust）を変えたあと
-mise run nx      # .nx → .ll（target/debug/naxus。無ければ build）
-mise run graph   # DI グラフ・配置見積もり
-mise run aot     # nx のあと clang → out/examples/main を実行（推奨）
-mise run lli     # llvm-as 検証のみ
-```
-
 ## 言語（現状）
 
 - `import { Name } from './file.nx';` / `class` / `constructor(private x: Type)` / `this.field.method()`
@@ -87,7 +115,8 @@ mise run lli     # llvm-as 検証のみ
 |--------|------|
 | `mise run doctor` | Rust / LLVM の確認 |
 | `mise run build` | `cargo build` |
-| `mise run nx` | `examples/main.nx` → `out/examples/main.ll`（`cargo run` ではなくコンパイラ直叩き） |
+| `mise run nx` | `examples/main.nx` → `out/examples/main.ll`（コンパイラ直叩き） |
+| `mise run graph` | DI グラフ・配置見積もり |
 | `mise run aot` | `nx` + `clang` + `runtime/naxus_rt.c` → `out/examples/main`（exit 6） |
 | `mise run lli` | `llvm-as` + `lli`（console 未使用の IR 向け） |
 | `mise run test-nx` | コンパイルのスモークテスト |

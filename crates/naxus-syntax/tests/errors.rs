@@ -1,0 +1,153 @@
+//! コンパイル／読み込みエラーのメッセージ回帰テスト。
+
+mod support;
+
+use naxus_syntax::{load_program, parse_source_file, resolve};
+use support::{assert_err_contains, assert_load_err, TempNx};
+
+#[test]
+fn parse_error_reports_line() {
+    let src = r#"
+class App {
+  run() {
+    return +;
+  }
+}
+"#;
+    let (line, msg) = parse_source_file(src).expect_err("expected parse error");
+    assert!(line >= 4, "line should point at bad token, got {line}");
+    assert_err_contains(msg, &["式"]);
+}
+
+#[test]
+fn load_missing_import_suggests_import_line() {
+    let fx = TempNx::new("missing-import");
+    fx.write(
+        "sum-service.nx",
+        "class SumService { compute() { return 0; } }\n",
+    );
+    fx.write(
+        "main.nx",
+        "class App { constructor(private sum: SumService) {} run() { return 0; } }\n",
+    );
+
+    assert_load_err(
+        &fx.main_path(),
+        &[
+            "コンストラクタの型 SumService がプログラムにありません",
+            "import { SumService }",
+            "./sum-service.nx",
+        ],
+    );
+}
+
+#[test]
+fn load_unresolved_import_path() {
+    let fx = TempNx::new("bad-path");
+    fx.write(
+        "main.nx",
+        r#"
+import { SumService } from './no-such-file.nx';
+class App { constructor(private sum: SumService) {} run() { return 0; } }
+"#,
+    );
+
+    assert_load_err(
+        &fx.main_path(),
+        &[
+            "import を解決できません",
+            "no-such-file.nx",
+            ".nx",
+        ],
+    );
+}
+
+#[test]
+fn load_import_name_mismatch_kebab_pascal() {
+    let fx = TempNx::new("import-name");
+    fx.write("sum-service.nx", "class SumService { compute() { return 0; } }\n");
+    fx.write(
+        "main.nx",
+        r#"
+import { WrongName } from './sum-service.nx';
+class App { constructor(private sum: WrongName) {} run() { return 0; } }
+"#,
+    );
+
+    assert_load_err(
+        &fx.main_path(),
+        &["import { WrongName }", "SumService"],
+    );
+}
+
+#[test]
+fn load_class_name_must_match_kebab_file() {
+    let fx = TempNx::new("class-name");
+    fx.write("sum-service.nx", "class NotSumService { compute() { return 0; } }\n");
+    fx.write(
+        "main.nx",
+        r#"
+import { SumService } from './sum-service.nx';
+class App { constructor(private s: SumService) {} run() { return 0; } }
+"#,
+    );
+
+    assert_load_err(
+        &fx.main_path(),
+        &["sum-service.nx", "クラス名は SumService", "NotSumService"],
+    );
+}
+
+#[test]
+fn load_entry_must_be_main_nx() {
+    let fx = TempNx::new("not-main");
+    let path = fx.write("app.nx", "class App { run() { return 0; } }\n");
+    let err = load_program(&path).expect_err("expected not main.nx");
+    assert_err_contains(&err, &["エントリは main.nx"]);
+}
+
+#[test]
+fn load_import_cycle_between_files() {
+    let fx = TempNx::new("import-cycle");
+    fx.write(
+        "main.nx",
+        r#"
+import { Alpha } from './alpha.nx';
+class App { constructor(private a: Alpha) {} run() { return 0; } }
+"#,
+    );
+    fx.write(
+        "alpha.nx",
+        r#"
+import { Beta } from './beta.nx';
+class Alpha { constructor(private b: Beta) {} }
+"#,
+    );
+    fx.write(
+        "beta.nx",
+        r#"
+import { Alpha } from './alpha.nx';
+class Beta { constructor(private a: Alpha) {} }
+"#,
+    );
+
+    assert_load_err(&fx.main_path(), &["import に循環があります"]);
+}
+
+#[test]
+fn di_ctor_cycle_reports_chain() {
+    let fx = TempNx::new("di-cycle");
+    fx.write(
+        "main.nx",
+        r#"
+import { Foo } from './foo.nx';
+class App { constructor(private f: Foo) {} run() { return 0; } }
+"#,
+    );
+  // App は main 側で既にロード済みのため foo から import 不要
+    fx.write("foo.nx", "class Foo { constructor(private a: App) {} }\n");
+
+    let program = load_program(&fx.main_path()).expect("load should succeed");
+    let err = resolve(&program).expect_err("expected DI cycle");
+    assert_err_contains(&err, &["DI グラフに循環があります", "App", "Foo"]);
+}
