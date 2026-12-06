@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use crate::codegen::{emit_module, DiStorage};
 use naxus_syntax::{
-    format_di_graph, load_program, parse_source_file, resolve, storage_report, Program,
+    check, format_di_graph, load_program, parse_source_file, resolve, storage_report, Program,
 };
 
 /// 既定: 入力パスを `out/` 以下にミラーした `.ll`（リポジトリ直下に出力しない）
@@ -24,11 +24,17 @@ fn compile_to_ll(input: &Path, output: &Path, storage: DiStorage) -> Result<(), 
         err
     })?;
 
+    let di = resolve(&program).map_err(|e| {
+        eprintln!("!> {e}");
+        e
+    })?;
+
+    check(&di).map_err(|d| {
+        eprintln!("!> {d}");
+        d.to_string()
+    })?;
+
     if matches!(storage, DiStorage::Stack) {
-        let di = resolve(&program).map_err(|e| {
-            eprintln!("!> {e}");
-            e
-        })?;
         let report = storage_report(&di).map_err(|e| {
             eprintln!("!> {e}");
             e

@@ -57,3 +57,13 @@ pub fn assert_load_err(main: &Path, needles: &[&str]) -> String {
     assert_err_contains(&err, needles);
     err
 }
+
+pub fn assert_check_err(main: &Path, needles: &[&str]) -> String {
+    use naxus_syntax::{check, load_program, resolve};
+    let program = load_program(main).expect("load should succeed for check test");
+    let di = resolve(&program).expect("resolve should succeed for check test");
+    let err = check(&di).expect_err("expected check to fail");
+    let msg = err.to_string();
+    assert_err_contains(&msg, needles);
+    msg
+}

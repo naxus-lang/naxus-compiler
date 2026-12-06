@@ -23,7 +23,8 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
     let mut out = String::from("; ModuleID = 'naxus'\nsource_filename = \"naxus\"\n\n");
     out.push_str("declare ptr @malloc(i64)\n");
     out.push_str("declare void @free(ptr)\n");
-    out.push_str("declare void @naxus_console_log(double)\n\n");
+    out.push_str("declare void @naxus_console_log(double)\n");
+    out.push_str("declare void @naxus_console_log_many(i32, ptr)\n\n");
 
     for item in &program.items {
         if let TopLevel::Function(f) = item {
@@ -539,11 +540,26 @@ impl FnEmit {
     }
 
     fn emit_console_log(&mut self, args: &[Expr]) -> Result<String, String> {
-        if args.len() != 1 {
-            return Err("console.log は引数 1 個（double）だけです（例: console.log(x);）".to_string());
+        debug_assert!(!args.is_empty(), "check should reject empty console.log");
+        if args.len() == 1 {
+            let val = self.emit_expr(&args[0])?;
+            self.emit_line(format!("  call void @naxus_console_log(double {val})"));
+        } else {
+            let n = args.len();
+            let arr = self.fresh_tmp();
+            self.emit_line(format!("  {arr} = alloca [{n} x double], align 8"));
+            for (i, arg) in args.iter().enumerate() {
+                let val = self.emit_expr(arg)?;
+                let elem = self.fresh_tmp();
+                self.emit_line(format!(
+                    "  {elem} = getelementptr [{n} x double], ptr {arr}, i32 0, i32 {i}"
+                ));
+                self.emit_line(format!("  store double {val}, ptr {elem}, align 8"));
+            }
+            self.emit_line(format!(
+                "  call void @naxus_console_log_many(i32 {n}, ptr {arr})"
+            ));
         }
-        let val = self.emit_expr(&args[0])?;
-        self.emit_line(format!("  call void @naxus_console_log(double {val})"));
         let zero = self.fresh_tmp();
         self.emit_line(format!("  {zero} = fadd double 0.0, 0.0"));
         Ok(zero)
@@ -576,7 +592,7 @@ impl FnEmit {
         match expr {
             Expr::Number(n) => Ok(format_float(*n)),
             Expr::This => Ok("%this".to_string()),
-            Expr::Variable(name) => {
+            Expr::Variable { name, span: _ } => {
                 if self.param_names.contains_key(name) {
                     if name == "this" {
                         return Ok("%this".to_string());
@@ -599,15 +615,16 @@ impl FnEmit {
                 receiver,
                 method,
                 args,
+                span: _,
             } => {
-                if let Expr::Variable(name) = receiver.as_ref() {
-                    if name == "console" {
-                        if method != "log" {
-                            return Err(format!(
-                                "console.{method} は未対応です。組み込みは console.log(expr) のみです（import 不要）"
-                            ));
-                        }
+                if let Expr::Variable { name, .. } = receiver.as_ref() {
+                    if name == "console" && method == "log" {
                         return self.emit_console_log(args);
+                    }
+                    if name == "console" {
+                        return Err(format!(
+                            "console.{method} は未対応です。組み込みは console.log(...) のみです（import 不要）"
+                        ));
                     }
                     return Err(format!("未定義の変数です: {name}"));
                 }

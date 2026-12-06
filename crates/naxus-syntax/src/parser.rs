@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    Block, ClassDecl, CtorParam, Expr, FunctionAst, ImportDecl, MethodDecl, SourceFile, Stmt,
+    Block, ClassDecl, CtorParam, Expr, FunctionAst, ImportDecl, MethodDecl, SourceFile, SourceSpan,
+    Stmt,
 };
 use crate::lexer::{Lexer, SpannedToken, Token};
 
@@ -300,7 +301,7 @@ impl Parser {
 
     fn parse_assignment(&mut self) -> Result<Expr, ParseError> {
         let lhs = self.parse_binary(0)?;
-        if let Expr::Variable(name) = &lhs {
+        if let Expr::Variable { name, .. } = &lhs {
             if self.check_op("=") {
                 self.advance();
                 let rhs = self.parse_assignment()?;
@@ -346,7 +347,7 @@ impl Parser {
                 break;
             }
             self.advance();
-            let field = self.expect_ident("フィールド名")?;
+            let (field, span) = self.expect_ident_spanned("フィールド名")?;
             if self.check(&Token::LParen) {
                 self.advance();
                 let args = self.parse_call_args()?;
@@ -355,6 +356,7 @@ impl Parser {
                     receiver: Box::new(expr),
                     method: field,
                     args,
+                    span: Some(span),
                 };
             } else {
                 expr = Expr::Field {
@@ -394,6 +396,7 @@ impl Parser {
                 Ok(Expr::Number(n))
             }
             Token::Ident(name) => {
+                let span = self.current_span();
                 self.advance();
                 if self.check(&Token::LParen) {
                     self.advance();
@@ -401,7 +404,10 @@ impl Parser {
                     self.expect(&Token::RParen, ")")?;
                     Ok(Expr::Call { callee: name, args })
                 } else {
-                    Ok(Expr::Variable(name))
+                    Ok(Expr::Variable {
+                        name,
+                        span: Some(span),
+                    })
                 }
             }
             Token::LParen => {
@@ -504,12 +510,27 @@ impl Parser {
     }
 
     fn expect_ident(&mut self, what: &'static str) -> Result<String, ParseError> {
+        self.expect_ident_spanned(what).map(|(name, _)| name)
+    }
+
+    fn expect_ident_spanned(&mut self, what: &'static str) -> Result<(String, SourceSpan), ParseError> {
         if let Token::Ident(name) = self.peek_token() {
+            let span = SourceSpan::from(self.tokens[self.pos].span);
             self.advance();
-            Ok(name)
+            Ok((name, span))
         } else {
             Err(self.err_here(what))
         }
+    }
+
+    fn current_span(&self) -> SourceSpan {
+        self.tokens
+            .get(self.pos)
+            .map(|t| SourceSpan::from(t.span))
+            .unwrap_or(SourceSpan {
+                line: 1,
+                column: 1,
+            })
     }
 
     fn expect_string(&mut self, what: &'static str) -> Result<String, ParseError> {

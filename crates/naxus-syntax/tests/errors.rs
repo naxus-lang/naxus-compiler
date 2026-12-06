@@ -3,7 +3,7 @@
 mod support;
 
 use naxus_syntax::{load_program, parse_source_file, resolve};
-use support::{assert_err_contains, assert_load_err, TempNx};
+use support::{assert_check_err, assert_err_contains, assert_load_err, TempNx};
 
 #[test]
 fn parse_error_reports_line() {
@@ -150,4 +150,56 @@ class App { constructor(private f: Foo) {} run() { return 0; } }
     let program = load_program(&fx.main_path()).expect("load should succeed");
     let err = resolve(&program).expect_err("expected DI cycle");
     assert_err_contains(&err, &["DI グラフに循環があります", "App", "Foo"]);
+}
+
+#[test]
+fn check_undefined_variable() {
+    let fx = TempNx::new("undef-var");
+    fx.write(
+        "main.nx",
+        r#"
+class App {
+  run() {
+    return mystery;
+  }
+}
+"#,
+    );
+    assert_check_err(&fx.main_path(), &["未定義の変数", "mystery"]);
+}
+
+#[test]
+fn check_console_foo_unsupported() {
+    let fx = TempNx::new("console-foo");
+    fx.write(
+        "main.nx",
+        r#"
+class App {
+  run() {
+    console.foo(1);
+    return 0;
+  }
+}
+"#,
+    );
+    assert_check_err(&fx.main_path(), &["console.foo", "未対応"]);
+}
+
+#[test]
+fn check_wrong_method_arity() {
+    let fx = TempNx::new("bad-arity");
+    fx.write("sum-service.nx", "class SumService { compute() { return 0; } }\n");
+    fx.write(
+        "main.nx",
+        r#"
+import { SumService } from './sum-service.nx';
+class App {
+  constructor(private sum: SumService) {}
+  run() {
+    return this.sum.compute(1, 2);
+  }
+}
+"#,
+    );
+    assert_check_err(&fx.main_path(), &["引数の個数が合いません", "SumService", "compute"]);
 }

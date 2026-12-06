@@ -1,5 +1,20 @@
 //! naxus AST（TypeScript 風・1 ファイル 1 クラス）。
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SourceSpan {
+    pub line: u32,
+    pub column: u32,
+}
+
+impl From<crate::lexer::Span> for SourceSpan {
+    fn from(s: crate::lexer::Span) -> Self {
+        Self {
+            line: s.line as u32,
+            column: s.col as u32,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Program {
     pub items: Vec<TopLevel>,
@@ -98,6 +113,7 @@ pub enum Expr {
         receiver: Box<Expr>,
         method: String,
         args: Vec<Expr>,
+        span: Option<SourceSpan>,
     },
     Field {
         object: Box<Expr>,
@@ -109,5 +125,8 @@ pub enum Expr {
     },
     This,
     Number(f64),
-    Variable(String),
+    Variable {
+        name: String,
+        span: Option<SourceSpan>,
+    },
 }

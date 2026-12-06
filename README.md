@@ -77,7 +77,7 @@ cargo test -p naxus-syntax --test errors   # 診断メッセージの回帰（te
 - 依存は **`import { SumService } from './sum-service.nx';`**。コンパイラは import をたどって読み込む。
 - **コンパイル時 DI**: `App` からコンストラクタ型をたどった閉包だけを new し、循環はコンパイルエラー。ランタイム DI コンテナはなし。
 - **DI の配置（既定）**: 1 回の **`malloc` アリーナ**に載せ、`App.run()` 後に `free`。`mise run graph` でグラフとバイト見積もり・スタック候補を表示。候補のときだけ `compile --di-stack` で従来のスタック `alloca` も可。
-- **`console.log(x)`** — TypeScript と同様の **組み込み**（`import` 不要）。いまは **`double` 1 引数**。実体は [`runtime/naxus_rt.c`](runtime/naxus_rt.c)（内部で `printf`）。**実行は `mise run aot`**（`lli` だけではランタイム未リンク）。
+- **`console.log(x, …)`** — TypeScript と同様の **組み込み**（`import` 不要）。引数は **1 個以上の `double`**。実体は [`runtime/naxus_rt.c`](runtime/naxus_rt.c)。**実行は `mise run aot`**（`lli` だけではランタイム未リンク）。
 
 **よく出るエラー（`!> …`）**
 
@@ -87,7 +87,7 @@ cargo test -p naxus-syntax --test errors   # 診断メッセージの回帰（te
 | `import を解決できません` | 相対パス・`.nx` 拡張子・ファイルの有無を確認 |
 | `import { Foo } は … と一致させてください` | kebab ファイル名に対応する PascalCase 名で import |
 | `DI グラフに循環があります: A → B → A` | ctor 依存の輪をどこかで切る |
-| `console.foo は未対応` | 組み込みは **`console.log(expr)` のみ** |
+| `console.foo は未対応` | 組み込みは **`console.log(...)` のみ**（引数 1 個以上） |
 | `path:行: …` | そのファイルの該当行の構文を修正 |
 
 [`examples/main.nx`](examples/main.nx):
@@ -109,7 +109,7 @@ class App {
 ## 言語（現状）
 
 - `import { Name } from './file.nx';` / `class` / `constructor(private x: Type)` / `this.field.method()`
-- **`console.log(expr);`** — 組み込み（クラス用 `import` とは別）
+- **`console.log(expr, …);`** — 組み込み（クラス用 `import` とは別）
 - 文・式: `let` / `return` / `if` / C 風 `for`、`//` コメント
 - 数値は **すべて `double`**（コンストラクタの型名は DI 用）
 
@@ -134,8 +134,9 @@ class App {
 
 ## 次のステップ
 
-- ライブラリ用の事前コンパイル・manifest（`naxus.toml`）
-- 型チェックの強化・`console.log` の複数引数
+- 意味解析の拡張（エラー位置・型の段階的強化）— [`adr/compiler/0004`](https://github.com/naxus-lang/naxus-docs/blob/main/adr/compiler/0004-semantics-in-naxus-syntax.md)
+- **naxus-lsp**（診断 MVP）— [`adr/lsp/0001`](https://github.com/naxus-lang/naxus-docs/blob/main/adr/lsp/0001-diagnostics-from-naxus-syntax.md)
+- ライブラリ manifest（`naxus.toml`）— 提案のみ [adr/compiler/0006](https://github.com/naxus-lang/naxus-docs/blob/main/adr/compiler/0006-naxus-toml-proposed.md)
 
 ## `.gitignore`
 
