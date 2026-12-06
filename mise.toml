@@ -6,7 +6,7 @@
 #   mise run doctor
 
 [tools]
-rust = { version = "1.85.1", bump = false }
+rust = { version = "1.88.0", bump = false }
 
 [tools."github:llvm/llvm-project"]
 version = "20.1.8"
@@ -24,12 +24,14 @@ LLVM_ROOT = { value = "{{ tools['github:llvm/llvm-project'].path }}", tools = tr
 LLVM_SYS_201_PREFIX = { value = "{{ env.LLVM_ROOT }}", tools = true }
 LIBCLANG_PATH = { value = "{{ env.LLVM_ROOT }}/lib", tools = true }
 DYLD_FALLBACK_LIBRARY_PATH = { value = "{{ env.LLVM_ROOT }}/lib", tools = true }
+# 公式 macOS tarball は静的 .a のみ。同梱 libc++ / libc++abi を明示的にリンクする。
+RUSTFLAGS = { value = "-L native={{ env.LLVM_ROOT }}/lib -C link-arg=-Wl,-rpath,{{ env.LLVM_ROOT }}/lib -C link-arg=-Wl,-force_load,{{ env.LLVM_ROOT }}/lib/libc++abi.a -C link-arg=-Wl,-force_load,{{ env.LLVM_ROOT }}/lib/libc++.a", tools = true }
 
 [tasks.doctor]
 description = "ピン留めした Rust / LLVM / llvm-sys 環境を検証"
 run = """
 set -eu
-rustc --version | grep -q '1.85.1'
+rustc --version | grep -q '1.88.0'
 cargo --version
 llvm-config --version | grep -q '20.1.8'
 test -n "${LLVM_SYS_201_PREFIX:-}"
@@ -41,3 +43,11 @@ echo "doctor: OK"
 [tasks.env-print]
 description = "mise 環境変数の確認"
 run = "mise env"
+
+[tasks.build]
+description = "naxus コンパイラ（Cargo）をビルド"
+run = "cargo build"
+
+[tasks.run]
+description = "最小 Kaleidoscope JIT デモを実行"
+run = "cargo run"
