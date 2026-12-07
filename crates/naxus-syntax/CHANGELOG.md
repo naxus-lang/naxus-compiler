@@ -1,5 +1,9 @@
 # naxus-syntax CHANGELOG
 
+## Unreleased
+
+- **内部のみ**: `src` を `ast/`, `diagnostic/`, `lex/`, `parse/`, `program/`, `sem/` に分割。公開 API（`parse_source_file`, `load_program`, `naxus_syntax::di` 等）は変更なし。
+
 ## v0.1.0（タグ `naxus-syntax-v0.1.0`）
 
 LSP 着手前の安定 API スナップショット。

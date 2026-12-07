@@ -5,15 +5,20 @@
 //! - `parse_source_file`, `load_program`, `resolve`, `check`
 //! - 診断は `Diagnostic`（段階的に file / line / column を埋める）
 
+mod lex;
+mod parse;
+mod program;
+mod sem;
+
 pub mod ast;
-pub mod check;
-pub mod di;
 pub mod diagnostic;
-pub mod layout;
-pub mod lexer;
-pub mod load;
-pub mod naming;
-pub mod parser;
+
+pub use lex::lexer;
+pub use parse::parser;
+pub use program::{load, naming};
+pub use sem::check;
+pub use sem::di;
+pub use sem::layout;
 
 pub use ast::Program;
 pub use check::check;
@@ -21,4 +26,4 @@ pub use di::resolve;
 pub use diagnostic::Diagnostic;
 pub use layout::{format_di_graph, storage_report};
 pub use load::load_program;
-pub use parser::parse_source_file;
+pub use parse::parse_source_file;
