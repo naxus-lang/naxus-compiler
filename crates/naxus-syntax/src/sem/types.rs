@@ -9,6 +9,11 @@ use crate::diagnostic::Diagnostic;
 pub const PRIMITIVE_DOUBLE: &str = "double";
 pub const PRIMITIVE_STRING: &str = "string";
 
+pub const HTTP_SERVE_METHOD: &str = "serve";
+pub const HTTP_HANDLE_METHOD: &str = "handle";
+
+const KV_BUILTIN: &str = "Kv";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValType {
     Double,
@@ -226,13 +231,21 @@ pub(crate) fn infer_expr(
             args,
             span,
         } => {
-            for arg in args {
-                let at = infer_expr(ctx, arg, where_at)?;
-                if at != ValType::Double {
-                    return Err(span_diag(
-                        span,
-                        "メソッド引数は MVP では double のみです",
-                    ));
+            if let Expr::Variable { name, .. } = receiver.as_ref() {
+                if name == KV_BUILTIN {
+                    return infer_kv_builtin(ctx, method, args, span, where_at);
+                }
+                if name == "Http" {
+                    if method != HTTP_SERVE_METHOD {
+                        return Err(span_diag(
+                            span,
+                            format!(
+                                "Http.{method} は未対応です。組み込みは Http.serve(port, this.フィールド) のみです（import 不要）"
+                            ),
+                        ));
+                    }
+                    check_http_serve(ctx, args, span, where_at)?;
+                    return Ok(ValType::Double);
                 }
             }
             if let Expr::Variable { name, .. } = receiver.as_ref() {
@@ -262,6 +275,15 @@ pub(crate) fn infer_expr(
                     return Ok(ValType::Double);
                 }
                 return Err(err(where_at, format!("未定義の変数です: {name}")));
+            }
+            for arg in args {
+                let at = infer_expr(ctx, arg, where_at)?;
+                if at != ValType::Double {
+                    return Err(span_diag(
+                        span,
+                        "メソッド引数は MVP では double のみです",
+                    ));
+                }
             }
             let (field_name, recv_class) = match receiver.as_ref() {
                 Expr::Field { object, field } => {
@@ -317,6 +339,110 @@ pub(crate) fn infer_expr(
             }
             Ok(vt)
         }
+    }
+}
+
+fn infer_kv_builtin(
+    ctx: &MethodTypes<'_>,
+    method: &str,
+    args: &[Expr],
+    span: &Option<crate::ast::SourceSpan>,
+    where_at: &str,
+) -> Result<ValType, Diagnostic> {
+    match method {
+        "set" => {
+            if args.len() != 2 {
+                return Err(span_diag(
+                    span,
+                    "Kv.set はキーと値の 2 引数です（いずれも string）",
+                ));
+            }
+            if infer_expr(ctx, &args[0], where_at)? != ValType::String {
+                return Err(span_diag(span, "Kv.set の第1引数は string です"));
+            }
+            if infer_expr(ctx, &args[1], where_at)? != ValType::String {
+                return Err(span_diag(span, "Kv.set の第2引数は string です"));
+            }
+            Ok(ValType::Double)
+        }
+        "get" => {
+            if args.len() != 1 {
+                return Err(span_diag(span, "Kv.get はキー 1 引数です（string）"));
+            }
+            if infer_expr(ctx, &args[0], where_at)? != ValType::String {
+                return Err(span_diag(span, "Kv.get の引数は string です"));
+            }
+            Ok(ValType::String)
+        }
+        "del" => {
+            if args.len() != 1 {
+                return Err(span_diag(span, "Kv.del はキー 1 引数です（string）"));
+            }
+            if infer_expr(ctx, &args[0], where_at)? != ValType::String {
+                return Err(span_diag(span, "Kv.del の引数は string です"));
+            }
+            Ok(ValType::Double)
+        }
+        _ => Err(span_diag(
+            span,
+            format!(
+                "Kv.{method} は未対応です。組み込みは Kv.set / Kv.get / Kv.del のみです（import 不要）"
+            ),
+        )),
+    }
+}
+
+pub(crate) fn check_http_serve(
+    ctx: &MethodTypes<'_>,
+    args: &[Expr],
+    span: &Option<crate::ast::SourceSpan>,
+    where_at: &str,
+) -> Result<(), Diagnostic> {
+    if args.len() != 2 {
+        return Err(span_diag(
+            span,
+            "Http.serve は port（double）と this.フィールドの 2 引数です",
+        ));
+    }
+    if infer_expr(ctx, &args[0], where_at)? != ValType::Double {
+        return Err(span_diag(span, "Http.serve の第1引数は double（ポート）です"));
+    }
+    let handler_class = http_handler_class(ctx, &args[1], span, where_at)?;
+    match method_return_type(ctx.di, &handler_class, HTTP_HANDLE_METHOD) {
+        Ok(ValType::String) => Ok(()),
+        Ok(_) => Err(span_diag(
+            span,
+            format!("{handler_class}.handle() の戻りは string である必要があります"),
+        )),
+        Err(_) => Err(span_diag(
+            span,
+            format!("class {handler_class} に string を返す handle() が必要です"),
+        )),
+    }
+}
+
+fn http_handler_class(
+    ctx: &MethodTypes<'_>,
+    expr: &Expr,
+    span: &Option<crate::ast::SourceSpan>,
+    where_at: &str,
+) -> Result<String, Diagnostic> {
+    match expr {
+        Expr::Field { object, field } if matches!(object.as_ref(), Expr::This) => {
+            let ty = field_type(ctx.class, field)
+                .ok_or_else(|| err(where_at, format!("未知のフィールドです: {field}")))?;
+            if is_primitive_type(ty) {
+                return Err(span_diag(
+                    span,
+                    format!("Http.serve の第2引数はクラス型フィールドです（this.{field}）"),
+                ));
+            }
+            Ok(ty.to_string())
+        }
+        _ => Err(span_diag(
+            span,
+            "Http.serve の第2引数は this.フィールド（クラス型）です",
+        )),
     }
 }
 

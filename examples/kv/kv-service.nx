@@ -1,0 +1,9 @@
+class KvService {
+  probe() {
+    Kv.set("a", "1");
+    Kv.set("a", "2");
+    let s = Kv.get("a");
+    Kv.del("a");
+    return s;
+  }
+}

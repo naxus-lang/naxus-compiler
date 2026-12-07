@@ -1,0 +1,5 @@
+class HelloService {
+  message() {
+    return "hello";
+  }
+}

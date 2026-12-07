@@ -78,6 +78,8 @@ cargo test -p naxus-syntax --test errors   # 診断メッセージの回帰（te
 - **コンパイル時 DI**: `App` からコンストラクタ型をたどった閉包だけを new し、循環はコンパイルエラー。ランタイム DI コンテナはなし。
 - **DI の配置（既定）**: 1 回の **`malloc` アリーナ**に載せ、`App.run()` 後に `free`。`mise run graph` でグラフとバイト見積もり・スタック候補を表示。候補のときだけ `compile --di-stack` で従来のスタック `alloca` も可。
 - **`console.log(x, …)`** — TypeScript と同様の **組み込み**（`import` 不要）。引数は **1 個以上の `double`**。実体は [`runtime/naxus_rt.c`](runtime/naxus_rt.c)。**実行は `mise run aot`**（`lli` だけではランタイム未リンク）。
+- **`Http.serve(port, this.<field>)`** — 組み込み。レシーバクラスの **`handle()`**（戻り `string`）が **GET `/`** の本文。実体は [`runtime/naxus_http.c`](runtime/naxus_http.c) + `naxus_rt.c` リンク。スモーク: **`mise run aot-http`**（[`examples/http/`](examples/http/)）。
+- **`Kv.set(k, v)` / `Kv.get(k)` / `Kv.del(k)`** — 組み込みのプロセス内 **string → string** KV。`get` は無いキーで空文字。実体は [`runtime/naxus_kv.c`](runtime/naxus_kv.c) + `naxus_rt.c`。スモーク: **`mise run aot-kv`**（[`examples/kv/`](examples/kv/)）。
 
 **よく出るエラー（`!> …`）**
 
@@ -109,7 +111,7 @@ class App {
 ## 言語（現状）
 
 - `import { Name } from './file.nx';` / `class` / `constructor(private x: Type)` / `this.field.method()`
-- **`console.log(expr, …);`** — 組み込み（クラス用 `import` とは別）
+- **`console.log(expr, …);`** / **`Http.serve(port, this.field);`** / **`Kv.set` / `Kv.get` / `Kv.del`** — 組み込み（クラス用 `import` とは別）
 - 文・式: `let` / `return` / `if` / C 風 `for`、`//` コメント
 - 数値は **`double`**。リテラル **`"..."`** と **`string`** 戻り値・ローカル（MVP）あり。コンストラクタの型名は **クラス型のみ**（DI 用）。
 - **`App.run()`** の戻りは `double` または `string`。`string` のとき AOT 実行は stdout に出力し **exit 0**。
@@ -125,6 +127,11 @@ class App {
 | `mise run aot` | `nx` + `clang` + `runtime/naxus_rt.c` → `out/examples/main`（既定例: stdout `naxus`、exit 0） |
 | `mise run lli` | `llvm-as` + `lli`（console 未使用の IR 向け） |
 | `mise run test-nx` | コンパイルのスモークテスト |
+| `mise run aot-http` | [`examples/http/main.nx`](examples/http/main.nx) + curl（GET `/` → `hello`） |
+| `mise run aot-bench` | [`examples/bench/main.nx`](examples/bench/main.nx) — 1..10000 の和 **50005000**（`$?` は **8**＝下位8ビット）＋ `time` |
+| `mise run aot-kv` | [`examples/kv/main.nx`](examples/kv/main.nx) — DI + set/get/overwrite/del（stdout **`2`**、exit 0） |
+
+計算ベンチは HTTP や `console.log` なしの **ループ・DI のみ**（[戦略メモ](https://github.com/naxus-lang/naxus-docs/blob/main/design/strategy-and-milestones-memo.md) の「ベンチ／計算ループ」）。[`examples/sum-service.nx`](examples/sum-service.nx) は同型の小さなデモ（N=3）。
 
 ## 関連リポジトリ
 

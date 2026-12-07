@@ -97,3 +97,87 @@ set -eu
 sed -n '/define double @__naxus_user_main/,/^}/p' out/examples/main.ll
 echo '=> string: naxus（mise run aot → exit 0、stdout に naxus）'
 """
+
+[tasks.nx-http]
+description = "examples/http/main.nx → out/examples/http/main.ll"
+run = """
+set -eu
+if ! test -x target/debug/naxus; then cargo build -q; fi
+target/debug/naxus compile examples/http/main.nx
+"""
+
+[tasks.aot-http]
+description = "Http.serve 例を AOT ビルドし curl で GET / を検証"
+depends = ["nx-http"]
+run = """
+set -eu
+BIN=out/examples/http/main
+mkdir -p out/examples/http
+xcrun clang -Wno-override-module "$PWD/out/examples/http/main.ll" \
+  "$PWD/runtime/naxus_rt.c" "$PWD/runtime/naxus_http.c" -o "$BIN"
+"$BIN" &
+pid=$!
+trap 'kill "${pid}" 2>/dev/null || true' EXIT
+sleep 0.5
+body=$(curl -sf http://127.0.0.1:19080/ || true)
+test "${body}" = "hello"
+echo "aot-http: GET / => ${body}"
+"""
+
+[tasks.nx-bench]
+description = "examples/bench/main.nx → out/examples/bench/main.ll"
+run = """
+set -eu
+if ! test -x target/debug/naxus; then cargo build -q; fi
+target/debug/naxus compile examples/bench/main.nx
+"""
+
+[tasks.aot-bench]
+description = "計算ループ例を AOT 実行（exit に和 50005000、time 表示）"
+depends = ["nx-bench"]
+run = """
+set -eu
+BIN=out/examples/bench/main
+mkdir -p out/examples/bench
+xcrun clang -Wno-override-module "$PWD/out/examples/bench/main.ll" \
+  "$PWD/runtime/naxus_rt.c" -o "$BIN"
+set +e
+if command -v /usr/bin/time >/dev/null 2>&1; then
+  /usr/bin/time -p "$BIN"
+else
+  time "$BIN"
+fi
+code=$?
+set -e
+# shell の $? は下位 8 ビット（50005000 % 256 = 8）
+echo "aot-bench exit code (shell, low 8 bits): ${code}"
+test "${code}" -eq 8
+echo "aot-bench: sum 1..10000 = 50005000 (shell exit ${code})"
+"""
+
+[tasks.nx-kv]
+description = "examples/kv/main.nx → out/examples/kv/main.ll"
+run = """
+set -eu
+if ! test -x target/debug/naxus; then cargo build -q; fi
+target/debug/naxus compile examples/kv/main.nx
+"""
+
+[tasks.aot-kv]
+description = "Kv.set/get/del 例を AOT 実行（stdout 2、exit 0）"
+depends = ["nx-kv"]
+run = """
+set -eu
+BIN=out/examples/kv/main
+mkdir -p out/examples/kv
+xcrun clang -Wno-override-module "$PWD/out/examples/kv/main.ll" \
+  "$PWD/runtime/naxus_rt.c" "$PWD/runtime/naxus_kv.c" -o "$BIN"
+set +e
+out=$("$BIN")
+code=$?
+set -e
+echo "aot-kv stdout: ${out}"
+test "${out}" = "2"
+test "${code}" -eq 0
+echo "aot-kv: Kv probe => ${out}"
+"""

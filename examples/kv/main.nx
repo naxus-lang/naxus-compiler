@@ -1,0 +1,9 @@
+import { KvService } from './kv-service.nx';
+
+class App {
+  constructor(private kv: KvService) {}
+
+  run() {
+    return this.kv.probe();
+  }
+}

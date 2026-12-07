@@ -186,6 +186,40 @@ class App {
 }
 
 #[test]
+fn check_kv_foo_unsupported() {
+    let fx = TempNx::new("kv-foo");
+    fx.write(
+        "main.nx",
+        r#"
+class App {
+  run() {
+    Kv.foo("a");
+    return 0;
+  }
+}
+"#,
+    );
+    assert_check_err(&fx.main_path(), &["Kv.foo", "未対応"]);
+}
+
+#[test]
+fn check_http_foo_unsupported() {
+    let fx = TempNx::new("http-foo");
+    fx.write(
+        "main.nx",
+        r#"
+class App {
+  run() {
+    Http.get();
+    return 0;
+  }
+}
+"#,
+    );
+    assert_check_err(&fx.main_path(), &["Http.get", "未対応"]);
+}
+
+#[test]
 fn check_wrong_method_arity() {
     let fx = TempNx::new("bad-arity");
     fx.write("sum-service.nx", "class SumService { compute() { return 0; } }\n");

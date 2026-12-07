@@ -145,7 +145,7 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
     } = expr
     {
         if let Expr::Variable { name, .. } = receiver.as_ref() {
-            if name == "console" {
+            if name == "console" || name == "Http" || name == "Kv" {
                 infer_expr(&ctx.types_ctx(), expr, where_at)?;
                 return Ok(());
             }

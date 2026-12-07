@@ -1,0 +1,10 @@
+import { HelloController } from './hello-controller.nx';
+
+class App {
+  constructor(private controller: HelloController) {}
+
+  run() {
+    Http.serve(19080, this.controller);
+    return 0;
+  }
+}

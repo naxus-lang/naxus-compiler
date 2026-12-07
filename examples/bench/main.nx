@@ -1,0 +1,9 @@
+import { BenchService } from './bench-service.nx';
+
+class App {
+  constructor(private bench: BenchService) {}
+
+  run() {
+    return this.bench.run();
+  }
+}

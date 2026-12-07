@@ -27,7 +27,12 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
     out.push_str("declare void @naxus_console_log(double)\n");
     out.push_str("declare void @naxus_console_log_many(i32, ptr)\n");
     out.push_str("%Naxus.String = type { ptr, i64 }\n");
-    out.push_str("declare void @naxus_print_string(ptr)\n\n");
+    out.push_str("declare void @naxus_print_string(ptr)\n");
+    out.push_str("declare ptr @naxus_string_dup(ptr)\n");
+    out.push_str("declare double @naxus_http_serve(double, ptr, ptr)\n");
+    out.push_str("declare double @naxus_kv_set(ptr, ptr)\n");
+    out.push_str("declare ptr @naxus_kv_get(ptr)\n");
+    out.push_str("declare double @naxus_kv_del(ptr)\n\n");
 
     let mut string_literals: Vec<String> = Vec::new();
 
@@ -477,7 +482,9 @@ impl<'a> FnEmit<'a> {
                 self.emit_line(format!("  store double {val}, ptr {ptr}, align 8"));
             }
             ValType::String => {
-                self.emit_line(format!("  store ptr {val}, ptr {ptr}, align 8"));
+                let dup = self.fresh_tmp();
+                self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {val})"));
+                self.emit_line(format!("  store ptr {dup}, ptr {ptr}, align 8"));
             }
         }
     }
@@ -650,6 +657,59 @@ impl<'a> FnEmit<'a> {
         Ok((zero, ValType::Double))
     }
 
+    fn emit_http_serve(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
+        if args.len() != 2 {
+            return Err("Http.serve は 2 引数です".to_string());
+        }
+        let (port, _) = self.emit_expr(&args[0])?;
+        let Expr::Field { object, field } = &args[1] else {
+            return Err("Http.serve の第2引数は this.フィールドです".to_string());
+        };
+        if !matches!(object.as_ref(), Expr::This) {
+            return Err("Http.serve の第2引数は this.フィールドです".to_string());
+        }
+        let (inst_ptr, handler_class) = self.emit_field_ptr(object.as_ref(), field)?;
+        let handle_sym = method_symbol(&handler_class, "handle");
+        let tmp = self.fresh_tmp();
+        self.emit_line(format!(
+            "  {tmp} = call double @naxus_http_serve(double {port}, ptr {inst_ptr}, ptr @{handle_sym})"
+        ));
+        Ok((tmp, ValType::Double))
+    }
+
+    fn emit_kv_set(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
+        if args.len() != 2 {
+            return Err("Kv.set は 2 引数です".to_string());
+        }
+        let (k, _) = self.emit_expr(&args[0])?;
+        let (v, _) = self.emit_expr(&args[1])?;
+        let tmp = self.fresh_tmp();
+        self.emit_line(format!(
+            "  {tmp} = call double @naxus_kv_set(ptr {k}, ptr {v})"
+        ));
+        Ok((tmp, ValType::Double))
+    }
+
+    fn emit_kv_get(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
+        if args.len() != 1 {
+            return Err("Kv.get は 1 引数です".to_string());
+        }
+        let (k, _) = self.emit_expr(&args[0])?;
+        let tmp = self.fresh_tmp();
+        self.emit_line(format!("  {tmp} = call ptr @naxus_kv_get(ptr {k})"));
+        Ok((tmp, ValType::String))
+    }
+
+    fn emit_kv_del(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
+        if args.len() != 1 {
+            return Err("Kv.del は 1 引数です".to_string());
+        }
+        let (k, _) = self.emit_expr(&args[0])?;
+        let tmp = self.fresh_tmp();
+        self.emit_line(format!("  {tmp} = call double @naxus_kv_del(ptr {k})"));
+        Ok((tmp, ValType::Double))
+    }
+
     fn emit_field_ptr(&mut self, object: &Expr, field: &str) -> Result<(String, String), String> {
         let Some(ctx) = self.method_ctx.as_ref() else {
             return Err("フィールド参照はクラスメソッド内のみです".to_string());
@@ -712,6 +772,24 @@ impl<'a> FnEmit<'a> {
                         return Err(format!(
                             "console.{method} は未対応です。組み込みは console.log(...) のみです（import 不要）"
                         ));
+                    }
+                    if name == "Http" && method == "serve" {
+                        return self.emit_http_serve(args);
+                    }
+                    if name == "Http" {
+                        return Err(format!(
+                            "Http.{method} は未対応です。組み込みは Http.serve(port, this.フィールド) のみです（import 不要）"
+                        ));
+                    }
+                    if name == "Kv" {
+                        return match method.as_str() {
+                            "set" => self.emit_kv_set(args),
+                            "get" => self.emit_kv_get(args),
+                            "del" => self.emit_kv_del(args),
+                            _ => Err(format!(
+                                "Kv.{method} は未対応です。組み込みは Kv.set / Kv.get / Kv.del のみです（import 不要）"
+                            )),
+                        };
                     }
                     return Err(format!("未定義の変数です: {name}"));
                 }
