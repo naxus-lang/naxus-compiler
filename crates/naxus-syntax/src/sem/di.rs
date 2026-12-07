@@ -167,6 +167,6 @@ mod tests {
         let prog = load_program(&root).expect("load");
         let di = resolve(&prog).expect("di");
         assert_eq!(di.entry_class, "App");
-        assert_eq!(di.providers, vec!["SumService", "App"]);
+        assert_eq!(di.providers, vec!["GreetingService", "App"]);
     }
 }

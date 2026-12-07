@@ -76,7 +76,7 @@ set +e
 code=$?
 set -e
 echo "aot exit code: ${code}"
-test "${code}" -eq 6
+test "${code}" -eq 0
 """
 
 [tasks.lli]
@@ -95,5 +95,5 @@ depends = ["nx"]
 run = """
 set -eu
 sed -n '/define double @__naxus_user_main/,/^}/p' out/examples/main.ll
-echo '=> s=1+2+3=6（mise run aot → exit 6、console.log 6 を stdout）'
+echo '=> string: naxus（mise run aot → exit 0、stdout に naxus）'
 """

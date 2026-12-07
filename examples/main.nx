@@ -1,11 +1,11 @@
 // エントリ固定: class App のみ。依存は import。
 
-import { SumService } from './sum-service.nx';
+import { GreetingService } from './greeting-service.nx';
 
 class App {
-  constructor(private sum: SumService) {}
+  constructor(private greeting: GreetingService) {}
 
   run() {
-    return this.sum.compute();
+    return this.greeting.text();
   }
 }

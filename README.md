@@ -47,7 +47,7 @@ mise run doctor
 ```sh
 mise run build          # コンパイラを変えたあと
 mise run nx             # examples/main.nx → out/examples/main.ll
-mise run aot            # nx + clang + runtime → ./out/examples/main（exit 6、stdout に 6）
+mise run aot            # nx + clang + runtime → ./out/examples/main（exit 0、stdout に naxus）
 ```
 
 `console.log` を使う例はランタイムリンクが必要なので **AOT（`mise run aot`）を推奨**します。`mise run lli` は `console` 未使用の IR 向けのスモーク用途です。
@@ -93,25 +93,26 @@ cargo test -p naxus-syntax --test errors   # 診断メッセージの回帰（te
 [`examples/main.nx`](examples/main.nx):
 
 ```ts
-import { SumService } from './sum-service.nx';
+import { GreetingService } from './greeting-service.nx';
 
 class App {
-  constructor(private sum: SumService) {}
+  constructor(private greeting: GreetingService) {}
 
   run() {
-    return this.sum.compute();
+    return this.greeting.text();
   }
 }
 ```
 
-[`examples/sum-service.nx`](examples/sum-service.nx) に `class SumService` を定義。
+[`examples/greeting-service.nx`](examples/greeting-service.nx) に `class GreetingService`（`string` を返すメソッド）を定義。[`examples/sum-service.nx`](examples/sum-service.nx) は `double` + `console.log` の追加例。
 
 ## 言語（現状）
 
 - `import { Name } from './file.nx';` / `class` / `constructor(private x: Type)` / `this.field.method()`
 - **`console.log(expr, …);`** — 組み込み（クラス用 `import` とは別）
 - 文・式: `let` / `return` / `if` / C 風 `for`、`//` コメント
-- 数値は **すべて `double`**（コンストラクタの型名は DI 用）
+- 数値は **`double`**。リテラル **`"..."`** と **`string`** 戻り値・ローカル（MVP）あり。コンストラクタの型名は **クラス型のみ**（DI 用）。
+- **`App.run()`** の戻りは `double` または `string`。`string` のとき AOT 実行は stdout に出力し **exit 0**。
 
 ## 便利なタスク
 
@@ -121,7 +122,7 @@ class App {
 | `mise run build` | `cargo build` |
 | `mise run nx` | `examples/main.nx` → `out/examples/main.ll`（コンパイラ直叩き） |
 | `mise run graph` | DI グラフ・配置見積もり |
-| `mise run aot` | `nx` + `clang` + `runtime/naxus_rt.c` → `out/examples/main`（exit 6） |
+| `mise run aot` | `nx` + `clang` + `runtime/naxus_rt.c` → `out/examples/main`（既定例: stdout `naxus`、exit 0） |
 | `mise run lli` | `llvm-as` + `lli`（console 未使用の IR 向け） |
 | `mise run test-nx` | コンパイルのスモークテスト |
 

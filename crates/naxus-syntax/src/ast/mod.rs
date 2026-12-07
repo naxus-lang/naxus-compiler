@@ -125,6 +125,7 @@ pub enum Expr {
     },
     This,
     Number(f64),
+    String(String),
     Variable {
         name: String,
         span: Option<SourceSpan>,

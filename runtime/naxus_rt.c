@@ -1,5 +1,19 @@
 #include <stdio.h>
 
+typedef struct NaxusString {
+    const char *data;
+    unsigned long len;
+} NaxusString;
+
+void naxus_print_string(const NaxusString *s) {
+    if (s == NULL || s->data == NULL) {
+        putchar('\n');
+        return;
+    }
+    fwrite(s->data, 1, s->len, stdout);
+    putchar('\n');
+}
+
 void naxus_console_log(double x) {
     printf("%g\n", x);
 }

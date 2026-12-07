@@ -7,6 +7,7 @@ use naxus_syntax::ast::{
 };
 use naxus_syntax::di::{provider_order, resolve, ResolvedDi};
 use naxus_syntax::layout::arena_layout;
+use naxus_syntax::{entry_run_return_type, method_return_type, ValType};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub enum DiStorage {
@@ -24,7 +25,11 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
     out.push_str("declare ptr @malloc(i64)\n");
     out.push_str("declare void @free(ptr)\n");
     out.push_str("declare void @naxus_console_log(double)\n");
-    out.push_str("declare void @naxus_console_log_many(i32, ptr)\n\n");
+    out.push_str("declare void @naxus_console_log_many(i32, ptr)\n");
+    out.push_str("%Naxus.String = type { ptr, i64 }\n");
+    out.push_str("declare void @naxus_print_string(ptr)\n\n");
+
+    let mut string_literals: Vec<String> = Vec::new();
 
     for item in &program.items {
         if let TopLevel::Function(f) = item {
@@ -32,7 +37,7 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
                 out.push_str(&emit_declare_fn(f)?);
                 out.push('\n');
             } else {
-                out.push_str(&emit_define_fn(f)?);
+                out.push_str(&emit_define_fn(f, &mut string_literals)?);
                 out.push('\n');
             }
         }
@@ -40,7 +45,8 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
 
     emit_class_types(&mut out, &di)?;
     out.push('\n');
-    emit_class_methods(&mut out, &di)?;
+    emit_class_methods(&mut out, &di, &mut string_literals)?;
+    emit_string_literals(&mut out, &string_literals);
     out.push('\n');
     match storage {
         DiStorage::Arena => emit_bootstrap_main_arena(&mut out, &di)?,
@@ -80,13 +86,17 @@ fn emit_class_types(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
     Ok(())
 }
 
-fn emit_class_methods(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
+fn emit_class_methods(
+    out: &mut String,
+    di: &ResolvedDi,
+    string_literals: &mut Vec<String>,
+) -> Result<(), String> {
     for name in &di.providers {
         let class = di.classes.get(name).expect("validated");
         out.push_str(&emit_class_init(class)?);
         out.push('\n');
         for method in &class.methods {
-            out.push_str(&emit_class_method(class, method)?);
+            out.push_str(&emit_class_method(di, class, method, string_literals)?);
             out.push('\n');
         }
     }
@@ -118,7 +128,14 @@ fn emit_class_init(class: &ClassDecl) -> Result<String, String> {
     Ok(s)
 }
 
-fn emit_class_method(class: &ClassDecl, method: &naxus_syntax::ast::MethodDecl) -> Result<String, String> {
+fn emit_class_method(
+    di: &ResolvedDi,
+    class: &ClassDecl,
+    method: &naxus_syntax::ast::MethodDecl,
+    string_literals: &mut Vec<String>,
+) -> Result<String, String> {
+    let return_type = method_return_type(di, &class.name, &method.name)
+        .map_err(|d| d.to_string())?;
     let mut param_names = vec!["this".to_string()];
     param_names.extend(method.params.iter().cloned());
 
@@ -135,13 +152,17 @@ fn emit_class_method(class: &ClassDecl, method: &naxus_syntax::ast::MethodDecl) 
             class_name: class.name.clone(),
             fields: field_map,
         },
+        di,
+        return_type,
+        string_literals,
     );
     emit.emit_block(&method.body, false)?;
     if !emit.returned {
         return Err("メソッドは return で終わる必要があります".to_string());
     }
+    let ret_llvm = llvm_val_type(return_type);
     let mut s = format!(
-        "define double @{}(ptr %this",
+        "define {ret_llvm} @{}(ptr %this",
         method_symbol(&class.name, &method.name)
     );
     for p in &method.params {
@@ -216,11 +237,18 @@ fn emit_inits_and_run(
     let entry_ptr = instances
         .get(&di.entry_class)
         .ok_or_else(|| "エントリクラスのインスタンスがありません".to_string())?;
-    s.push_str(&format!(
-        "  %ret = call double @{}(ptr {})\n",
-        method_symbol(&di.entry_class, &di.entry_method),
-        entry_ptr
-    ));
+    let run_ret = entry_run_return_type(di).map_err(|d| d.to_string())?;
+    let sym = method_symbol(&di.entry_class, &di.entry_method);
+    match run_ret {
+        ValType::Double => {
+            s.push_str(&format!("  %ret = call double @{sym}(ptr {entry_ptr})\n"));
+        }
+        ValType::String => {
+            s.push_str(&format!("  %ret_s = call ptr @{sym}(ptr {entry_ptr})\n"));
+            s.push_str("  call void @naxus_print_string(ptr %ret_s)\n");
+            s.push_str("  %ret = fadd double 0.0, 0.0\n");
+        }
+    }
     Ok(())
 }
 
@@ -264,12 +292,12 @@ fn emit_declare_fn(func: &FunctionAst) -> Result<String, String> {
     ))
 }
 
-fn emit_define_fn(func: &FunctionAst) -> Result<String, String> {
+fn emit_define_fn(func: &FunctionAst, string_literals: &mut Vec<String>) -> Result<String, String> {
     let body = func
         .body
         .as_ref()
         .ok_or_else(|| "関数本体がありません".to_string())?;
-    let mut ctx = FnEmit::new_fn(&func.params);
+    let mut ctx = FnEmit::new_fn(&func.params, string_literals);
     ctx.emit_block(body, false)?;
     if !ctx.returned {
         return Err("関数は return で終わる必要があります".to_string());
@@ -315,9 +343,9 @@ struct EmittedBlock {
     insts: Vec<String>,
 }
 
-struct FnEmit {
+struct FnEmit<'a> {
     param_names: HashMap<String, ()>,
-    local_allocas: HashMap<String, String>,
+    local_allocas: HashMap<String, (String, ValType)>,
     entry_allocas: Vec<String>,
     blocks: Vec<EmittedBlock>,
     cur_block: usize,
@@ -325,18 +353,33 @@ struct FnEmit {
     label_id: usize,
     returned: bool,
     method_ctx: Option<MethodContext>,
+    di: Option<&'a ResolvedDi>,
+    return_type: ValType,
+    string_literals: &'a mut Vec<String>,
 }
 
-impl FnEmit {
-    fn new_fn(args: &[String]) -> Self {
-        Self::new_inner(args, None)
+impl<'a> FnEmit<'a> {
+    fn new_fn(args: &[String], string_literals: &'a mut Vec<String>) -> Self {
+        Self::new_inner(args, None, None, ValType::Double, string_literals)
     }
 
-    fn new_method(args: &[String], ctx: MethodContext) -> Self {
-        Self::new_inner(args, Some(ctx))
+    fn new_method(
+        args: &[String],
+        ctx: MethodContext,
+        di: &'a ResolvedDi,
+        return_type: ValType,
+        string_literals: &'a mut Vec<String>,
+    ) -> Self {
+        Self::new_inner(args, Some(ctx), Some(di), return_type, string_literals)
     }
 
-    fn new_inner(args: &[String], method_ctx: Option<MethodContext>) -> Self {
+    fn new_inner(
+        args: &[String],
+        method_ctx: Option<MethodContext>,
+        di: Option<&'a ResolvedDi>,
+        return_type: ValType,
+        string_literals: &'a mut Vec<String>,
+    ) -> Self {
         let param_names = args.iter().map(|a| (a.clone(), ())).collect();
         Self {
             param_names,
@@ -351,6 +394,9 @@ impl FnEmit {
             label_id: 0,
             returned: false,
             method_ctx,
+            di,
+            return_type,
+            string_literals,
         }
     }
 
@@ -400,15 +446,53 @@ impl FnEmit {
     }
 
     fn declare_local(&mut self, name: &str, init: Option<&Expr>) -> Result<(), String> {
+        let ty = if let Some(init_expr) = init {
+            self.emit_expr(init_expr)?.1
+        } else {
+            ValType::Double
+        };
         let ptr = self.fresh_tmp();
-        self.entry_allocas
-            .push(format!("  {ptr} = alloca double, align 8"));
-        self.local_allocas.insert(name.to_string(), ptr.clone());
+        match ty {
+            ValType::Double => {
+                self.entry_allocas
+                    .push(format!("  {ptr} = alloca double, align 8"));
+            }
+            ValType::String => {
+                self.entry_allocas
+                    .push(format!("  {ptr} = alloca ptr, align 8"));
+            }
+        }
+        self.local_allocas
+            .insert(name.to_string(), (ptr.clone(), ty));
         if let Some(init_expr) = init {
-            let v = self.emit_expr(init_expr)?;
-            self.emit_line(format!("  store double {v}, ptr {ptr}, align 8"));
+            let (v, _) = self.emit_expr(init_expr)?;
+            self.store_val(&ptr, ty, &v);
         }
         Ok(())
+    }
+
+    fn store_val(&mut self, ptr: &str, ty: ValType, val: &str) {
+        match ty {
+            ValType::Double => {
+                self.emit_line(format!("  store double {val}, ptr {ptr}, align 8"));
+            }
+            ValType::String => {
+                self.emit_line(format!("  store ptr {val}, ptr {ptr}, align 8"));
+            }
+        }
+    }
+
+    fn load_local(&mut self, ptr: &str, ty: ValType) -> String {
+        let tmp = self.fresh_tmp();
+        match ty {
+            ValType::Double => {
+                self.emit_line(format!("  {tmp} = load double, ptr {ptr}, align 8"));
+            }
+            ValType::String => {
+                self.emit_line(format!("  {tmp} = load ptr, ptr {ptr}, align 8"));
+            }
+        }
+        tmp
     }
 
     fn emit_block(&mut self, block: &Block, tail_expr_ok: bool) -> Result<Option<String>, String> {
@@ -429,12 +513,13 @@ impl FnEmit {
                 Ok(None)
             }
             Stmt::Return(expr) => {
-                let v = self.emit_expr(expr)?;
-                self.emit_line(format!("  ret double {v}"));
+                let (v, _) = self.emit_expr(expr)?;
+                let ret_llvm = llvm_val_type(self.return_type);
+                self.emit_line(format!("  ret {ret_llvm} {v}"));
                 self.returned = true;
                 Ok(None)
             }
-            Stmt::Expr(expr) => Ok(Some(self.emit_expr(expr)?)),
+            Stmt::Expr(expr) => Ok(Some(self.emit_expr(expr)?.0)),
             Stmt::If {
                 cond,
                 then_branch,
@@ -456,7 +541,7 @@ impl FnEmit {
         then_branch: &Block,
         else_branch: Option<&Block>,
     ) -> Result<Option<String>, String> {
-        let cond_v = self.emit_expr(cond)?;
+        let (cond_v, _) = self.emit_expr(cond)?;
         let cmp = self.fresh_tmp();
         self.emit_line(format!(
             "  {cmp} = fcmp one double {cond_v}, {}",
@@ -511,7 +596,7 @@ impl FnEmit {
         self.emit_line(format!("  br label %{header}"));
         self.start_block(header.clone());
         if let Some(c) = cond {
-            let cv = self.emit_expr(c)?;
+            let (cv, _) = self.emit_expr(c)?;
             let cmp = self.fresh_tmp();
             self.emit_line(format!(
                 "  {cmp} = fcmp one double {cv}, {}",
@@ -532,24 +617,24 @@ impl FnEmit {
         }
         self.start_block(step_label);
         if let Some(s) = step {
-            self.emit_expr(s)?;
+            let _ = self.emit_expr(s)?;
         }
         self.emit_line(format!("  br label %{header}"));
         self.start_block(exit_label);
         Ok(None)
     }
 
-    fn emit_console_log(&mut self, args: &[Expr]) -> Result<String, String> {
+    fn emit_console_log(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
         debug_assert!(!args.is_empty(), "check should reject empty console.log");
         if args.len() == 1 {
-            let val = self.emit_expr(&args[0])?;
+            let (val, _) = self.emit_expr(&args[0])?;
             self.emit_line(format!("  call void @naxus_console_log(double {val})"));
         } else {
             let n = args.len();
             let arr = self.fresh_tmp();
             self.emit_line(format!("  {arr} = alloca [{n} x double], align 8"));
             for (i, arg) in args.iter().enumerate() {
-                let val = self.emit_expr(arg)?;
+                let (val, _) = self.emit_expr(arg)?;
                 let elem = self.fresh_tmp();
                 self.emit_line(format!(
                     "  {elem} = getelementptr [{n} x double], ptr {arr}, i32 0, i32 {i}"
@@ -562,7 +647,7 @@ impl FnEmit {
         }
         let zero = self.fresh_tmp();
         self.emit_line(format!("  {zero} = fadd double 0.0, 0.0"));
-        Ok(zero)
+        Ok((zero, ValType::Double))
     }
 
     fn emit_field_ptr(&mut self, object: &Expr, field: &str) -> Result<(String, String), String> {
@@ -588,28 +673,30 @@ impl FnEmit {
         Ok((loaded, type_name.clone()))
     }
 
-    fn emit_expr(&mut self, expr: &Expr) -> Result<String, String> {
+    fn emit_expr(&mut self, expr: &Expr) -> Result<(String, ValType), String> {
         match expr {
-            Expr::Number(n) => Ok(format_float(*n)),
-            Expr::This => Ok("%this".to_string()),
+            Expr::Number(n) => Ok((format_float(*n), ValType::Double)),
+            Expr::String(s) => {
+                let id = intern_string_literal(self.string_literals, s);
+                Ok((format!("@naxus.str.{id}"), ValType::String))
+            }
+            Expr::This => Ok(("%this".to_string(), ValType::Double)),
             Expr::Variable { name, span: _ } => {
                 if self.param_names.contains_key(name) {
                     if name == "this" {
-                        return Ok("%this".to_string());
+                        return Ok(("%this".to_string(), ValType::Double));
                     }
-                    return Ok(format!("%{name}"));
+                    return Ok((format!("%{name}"), ValType::Double));
                 }
-                if let Some(ptr) = self.local_allocas.get(name).cloned() {
-                    let tmp = self.fresh_tmp();
-                    self.emit_line(format!("  {tmp} = load double, ptr {ptr}, align 8"));
-                    Ok(tmp)
+                if let Some((ptr, ty)) = self.local_allocas.get(name).cloned() {
+                    Ok((self.load_local(&ptr, ty), ty))
                 } else {
                     Err(format!("未定義の変数です: {name}"))
                 }
             }
             Expr::Field { object, field } => {
                 let (ptr, _) = self.emit_field_ptr(object, field)?;
-                Ok(ptr)
+                Ok((ptr, ValType::Double))
             }
             Expr::MethodCall {
                 receiver,
@@ -632,18 +719,24 @@ impl FnEmit {
                     Expr::Field { object, field } => self.emit_field_ptr(object, field)?,
                     _ => return Err("メソッド呼び出しのレシーバが不正です（this.フィールド.method() を想定）".to_string()),
                 };
+                let di = self
+                    .di
+                    .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
+                let ret_ty =
+                    method_return_type(di, &recv_class, method).map_err(|d| d.to_string())?;
                 let mut arg_vals = vec![format!("ptr {recv_ptr}")];
                 for arg in args {
-                    let v = self.emit_expr(arg)?;
+                    let (v, _) = self.emit_expr(arg)?;
                     arg_vals.push(format!("double {v}"));
                 }
                 let tmp = self.fresh_tmp();
+                let ret_llvm = llvm_val_type(ret_ty);
                 self.emit_line(format!(
-                    "  {tmp} = call double @{}({})",
+                    "  {tmp} = call {ret_llvm} @{}({})",
                     method_symbol(&recv_class, method),
                     arg_vals.join(", ")
                 ));
-                Ok(tmp)
+                Ok((tmp, ret_ty))
             }
             Expr::Binary { op, left, right } => self.emit_binary(op, left, right),
             Expr::Ternary {
@@ -654,7 +747,7 @@ impl FnEmit {
             Expr::Call { callee, args } => {
                 let mut arg_vals = Vec::with_capacity(args.len());
                 for arg in args {
-                    arg_vals.push(self.emit_expr(arg)?);
+                    arg_vals.push(self.emit_expr(arg)?.0);
                 }
                 let tmp = self.fresh_tmp();
                 let list = arg_vals
@@ -666,7 +759,7 @@ impl FnEmit {
                     "  {tmp} = call double @{}({list})",
                     llvm_fn_name(callee)
                 ));
-                Ok(tmp)
+                Ok((tmp, ValType::Double))
             }
             Expr::Assign { name, value } => self.emit_assign(name, value),
         }
@@ -677,8 +770,8 @@ impl FnEmit {
         cond: &Expr,
         then_expr: &Expr,
         else_expr: &Expr,
-    ) -> Result<String, String> {
-        let cond_val = self.emit_expr(cond)?;
+    ) -> Result<(String, ValType), String> {
+        let (cond_val, _) = self.emit_expr(cond)?;
         let cmp = self.fresh_tmp();
         self.emit_line(format!(
             "  {cmp} = fcmp one double {cond_val}, {}",
@@ -691,17 +784,29 @@ impl FnEmit {
             "  br i1 {cmp}, label %{then_label}, label %{else_label}"
         ));
         self.start_block(then_label.clone());
-        let then_val = self.emit_expr(then_expr)?;
+        let (then_val, val_ty) = self.emit_expr(then_expr)?;
         self.emit_line(format!("  br label %{merge_label}"));
         self.start_block(else_label.clone());
-        let else_val = self.emit_expr(else_expr)?;
+        let (else_val, else_ty) = self.emit_expr(else_expr)?;
+        if val_ty != else_ty {
+            return Err("三項演算子の両分支の型が一致しません".to_string());
+        }
         self.emit_line(format!("  br label %{merge_label}"));
         self.start_block(merge_label.clone());
         let phi = self.fresh_tmp();
-        self.emit_line(format!(
-            "  {phi} = phi double [ {then_val}, %{then_label} ], [ {else_val}, %{else_label} ]"
-        ));
-        Ok(phi)
+        match val_ty {
+            ValType::Double => {
+                self.emit_line(format!(
+                    "  {phi} = phi double [ {then_val}, %{then_label} ], [ {else_val}, %{else_label} ]"
+                ));
+            }
+            ValType::String => {
+                self.emit_line(format!(
+                    "  {phi} = phi ptr [ {then_val}, %{then_label} ], [ {else_val}, %{else_label} ]"
+                ));
+            }
+        }
+        Ok((phi, val_ty))
     }
 
     fn emit_binary(
@@ -709,15 +814,15 @@ impl FnEmit {
         op: &str,
         left: &Expr,
         right: &Expr,
-    ) -> Result<String, String> {
-        let lhs = self.emit_expr(left)?;
-        let rhs = self.emit_expr(right)?;
+    ) -> Result<(String, ValType), String> {
+        let (lhs, _) = self.emit_expr(left)?;
+        let (rhs, _) = self.emit_expr(right)?;
         if let Some(pred) = fcmp_predicate(op) {
             let cmp = self.fresh_tmp();
             self.emit_line(format!("  {cmp} = fcmp {pred} double {lhs}, {rhs}"));
             let tmp = self.fresh_tmp();
             self.emit_line(format!("  {tmp} = uitofp i1 {cmp} to double"));
-            return Ok(tmp);
+            return Ok((tmp, ValType::Double));
         }
         let inst = match op {
             "+" => "fadd",
@@ -728,27 +833,78 @@ impl FnEmit {
         };
         let tmp = self.fresh_tmp();
         self.emit_line(format!("  {tmp} = {inst} double {lhs}, {rhs}"));
-        Ok(tmp)
+        Ok((tmp, ValType::Double))
     }
 
-    fn emit_assign(&mut self, name: &str, value: &Expr) -> Result<String, String> {
+    fn emit_assign(&mut self, name: &str, value: &Expr) -> Result<(String, ValType), String> {
         if name == "this" {
             return Err("this への代入はできません".to_string());
         }
         if self.param_names.contains_key(name) && !self.local_allocas.contains_key(name) {
             return Err("引数への代入はできません".to_string());
         }
-        let ptr = self
+        let (ptr, ty) = self
             .local_allocas
             .get(name)
             .cloned()
             .ok_or_else(|| {
                 format!("代入先の変数がありません（先に let {name} = … で宣言してください）")
             })?;
-        let v = self.emit_expr(value)?;
-        self.emit_line(format!("  store double {v}, ptr {ptr}, align 8"));
-        Ok(v)
+        let (v, vt) = self.emit_expr(value)?;
+        if vt != ty {
+            return Err(format!("変数 {name} への代入の型が一致しません"));
+        }
+        self.store_val(&ptr, ty, &v);
+        Ok((v, vt))
     }
+}
+
+fn llvm_val_type(ty: ValType) -> &'static str {
+    match ty {
+        ValType::Double => "double",
+        ValType::String => "ptr",
+    }
+}
+
+fn intern_string_literal(pool: &mut Vec<String>, s: &str) -> usize {
+    if let Some(i) = pool.iter().position(|x| x == s) {
+        return i;
+    }
+    pool.push(s.to_string());
+    pool.len() - 1
+}
+
+fn emit_string_literals(out: &mut String, literals: &[String]) {
+    for (i, lit) in literals.iter().enumerate() {
+        let escaped = llvm_escape_c_string(lit);
+        let n = lit.len();
+        let buf = n + 1;
+        out.push_str(&format!(
+            "@.naxus.str.{i}.data = private unnamed_addr constant [{buf} x i8] c\"{escaped}\\00\", align 1\n"
+        ));
+        out.push_str(&format!(
+            "@naxus.str.{i} = private constant %Naxus.String {{ ptr getelementptr inbounds ([{buf} x i8], ptr @.naxus.str.{i}.data, i32 0, i32 0), i64 {n} }}\n",
+        ));
+    }
+    if !literals.is_empty() {
+        out.push('\n');
+    }
+}
+
+fn llvm_escape_c_string(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'\\' => out.push_str("\\5C"),
+            b'"' => out.push_str("\\22"),
+            b'\n' => out.push_str("\\0A"),
+            b'\r' => out.push_str("\\0D"),
+            b'\t' => out.push_str("\\09"),
+            32..=126 => out.push(b as char),
+            _ => out.push_str(&format!("\\{:02X}", b)),
+        }
+    }
+    out
 }
 
 fn type_name_mangled(class: &str) -> String {

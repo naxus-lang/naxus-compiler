@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::ast::{ClassDecl, Program, TopLevel};
 use crate::naming::{class_to_kebab_stem, kebab_stem_to_class};
 use crate::parser::parse_source_file;
+use crate::sem::types::is_primitive_type;
 
 const ENTRY_CLASS: &str = "App";
 const ENTRY_FILE: &str = "main.nx";
@@ -170,14 +171,20 @@ fn validate_ctor_dependencies(
     class_files: &HashMap<String, PathBuf>,
 ) -> Result<(), String> {
     for (owner, class) in classes {
+        let from = class_files
+            .get(owner)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| owner.clone());
         for param in &class.ctor_params {
+            if is_primitive_type(&param.type_name) {
+                return Err(format!(
+                    "{from}: ctor の型 `{ty}` は MVP では未対応です（依存注入はクラス型のみ）",
+                    ty = param.type_name
+                ));
+            }
             if classes.contains_key(&param.type_name) {
                 continue;
             }
-            let from = class_files
-                .get(owner)
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| owner.clone());
             let stem = class_to_kebab_stem(&param.type_name);
             return Err(format!(
                 "{from}: コンストラクタの型 {ty} がプログラムにありません。`import {{ {ty} }} from './{stem}.nx';` を追加するか、import パスを確認してください",

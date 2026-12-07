@@ -395,6 +395,10 @@ impl Parser {
                 self.advance();
                 Ok(Expr::Number(n))
             }
+            Token::StringLiteral(s) => {
+                self.advance();
+                Ok(Expr::String(s))
+            }
             Token::Ident(name) => {
                 let span = self.current_span();
                 self.advance();

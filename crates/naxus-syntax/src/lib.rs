@@ -19,6 +19,7 @@ pub use program::{load, naming};
 pub use sem::check;
 pub use sem::di;
 pub use sem::layout;
+pub use sem::types::{entry_run_return_type, method_return_type, ValType};
 
 pub use ast::Program;
 pub use check::check;
