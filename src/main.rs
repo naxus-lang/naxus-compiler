@@ -81,8 +81,14 @@ fn repl() {
         }
         let wrapped = format!("class App {{ run() {{ return {trimmed}; }} }}");
         let prog = match parse_source_file(&wrapped) {
-            Ok(f) => Program {
-                items: vec![naxus_syntax::ast::TopLevel::Class(f.class)],
+            Ok(f) => match f.decl {
+                naxus_syntax::ast::FileDecl::Class(c) => Program {
+                    items: vec![naxus_syntax::ast::TopLevel::Class(c)],
+                },
+                _ => {
+                    eprintln!("!> REPL は class App のみです");
+                    continue;
+                }
             },
             Err((_, err)) => {
                 eprintln!("!> {err}");

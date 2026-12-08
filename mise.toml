@@ -181,3 +181,56 @@ test "${out}" = "2"
 test "${code}" -eq 0
 echo "aot-kv: Kv probe => ${out}"
 """
+
+[tasks.nx-struct]
+description = "examples/struct/main.nx → out/examples/struct/main.ll"
+run = """
+set -eu
+if ! test -x target/debug/naxus; then cargo build -q; fi
+target/debug/naxus compile examples/struct/main.nx
+"""
+
+[tasks.aot-struct]
+description = "struct 例を AOT 実行（p.x²+p.y²=25、$? は 25）"
+depends = ["nx-struct"]
+run = """
+set -eu
+BIN=out/examples/struct/main
+mkdir -p out/examples/struct
+xcrun clang -Wno-override-module "$PWD/out/examples/struct/main.ll" \
+  "$PWD/runtime/naxus_rt.c" -o "$BIN"
+set +e
+"$BIN"
+code=$?
+set -e
+echo "aot-struct exit code: ${code}"
+test "${code}" -eq 25
+echo "aot-struct: Point (3,4) => x²+y² = 25"
+"""
+
+[tasks.nx-map]
+description = "examples/map/main.nx → out/examples/map/main.ll（std Map spike）"
+run = """
+set -eu
+if ! test -x target/debug/naxus; then cargo build -q; fi
+mkdir -p out/examples/map
+target/debug/naxus compile examples/map/main.nx
+"""
+
+[tasks.aot-map]
+description = "組み込み Map + Point コピー例を AOT 実行（exit 225）"
+depends = ["nx-map"]
+run = """
+set -eu
+BIN=out/examples/map/main
+mkdir -p out/examples/map
+xcrun clang -Wno-override-module "$PWD/out/examples/map/main.ll" \
+  "$PWD/runtime/naxus_rt.c" "$PWD/runtime/naxus_map.c" -o "$BIN"
+set +e
+"$BIN"
+code=$?
+set -e
+echo "aot-map exit code: ${code}"
+test "${code}" -eq 225
+echo "aot-map: string 上書き(×200) + lengthSq(25) => exit 225"
+"""

@@ -1,0 +1,169 @@
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct NaxusString {
+    const char *data;
+    unsigned long len;
+} NaxusString;
+
+typedef struct NaxusPoint {
+    double x;
+    double y;
+} NaxusPoint;
+
+typedef enum MapValKind {
+    MAP_VAL_STRING,
+    MAP_VAL_POINT,
+} MapValKind;
+
+typedef struct MapEntry {
+    void *inst;
+    char *key_data;
+    unsigned long key_len;
+    MapValKind kind;
+    char *str_data;
+    unsigned long str_len;
+    double point_x;
+    double point_y;
+    struct MapEntry *next;
+} MapEntry;
+
+static MapEntry *map_head = NULL;
+
+static NaxusString map_empty = { "", 0 };
+
+static int naxus_str_eq(const NaxusString *a, const char *key_data, unsigned long key_len) {
+    if (a == NULL || a->data == NULL) {
+        return key_len == 0;
+    }
+    if (a->len != key_len) {
+        return 0;
+    }
+    return memcmp(a->data, key_data, key_len) == 0;
+}
+
+static char *copy_bytes(const char *data, unsigned long len) {
+    char *p = (char *)malloc(len + 1);
+    if (p == NULL) {
+        return NULL;
+    }
+    if (len > 0 && data != NULL) {
+        memcpy(p, data, len);
+    }
+    p[len] = '\0';
+    return p;
+}
+
+static MapEntry *find_entry(void *inst, const NaxusString *key) {
+    if (key == NULL) {
+        return NULL;
+    }
+    for (MapEntry *e = map_head; e != NULL; e = e->next) {
+        if (e->inst == inst && naxus_str_eq(key, e->key_data, e->key_len)) {
+            return e;
+        }
+    }
+    return NULL;
+}
+
+double naxus_map_set_string(void *inst, const NaxusString *key, const NaxusString *val) {
+    if (inst == NULL || key == NULL || val == NULL) {
+        return 1.0;
+    }
+    MapEntry *e = find_entry(inst, key);
+    if (e != NULL) {
+        if (e->kind != MAP_VAL_STRING) {
+            free(e->str_data);
+            e->kind = MAP_VAL_STRING;
+        }
+        char *new_val = copy_bytes(val->data, val->len);
+        if (new_val == NULL) {
+            return 1.0;
+        }
+        free(e->str_data);
+        e->str_data = new_val;
+        e->str_len = val->len;
+        return 0.0;
+    }
+    e = (MapEntry *)calloc(1, sizeof(MapEntry));
+    if (e == NULL) {
+        return 1.0;
+    }
+    e->inst = inst;
+    e->key_data = copy_bytes(key->data, key->len);
+    e->str_data = copy_bytes(val->data, val->len);
+    if (e->key_data == NULL || e->str_data == NULL) {
+        free(e->key_data);
+        free(e->str_data);
+        free(e);
+        return 1.0;
+    }
+    e->key_len = key->len;
+    e->str_len = val->len;
+    e->kind = MAP_VAL_STRING;
+    e->next = map_head;
+    map_head = e;
+    return 0.0;
+}
+
+const NaxusString *naxus_map_get_string(void *inst, const NaxusString *key) {
+    MapEntry *e = find_entry(inst, key);
+    if (e == NULL || e->kind != MAP_VAL_STRING) {
+        return &map_empty;
+    }
+    static NaxusString view;
+    view.data = e->str_data;
+    view.len = e->str_len;
+    (void)inst;
+    return &view;
+}
+
+double naxus_map_set_point(void *inst, const NaxusString *key, const NaxusPoint *p) {
+    if (inst == NULL || key == NULL || p == NULL) {
+        return 1.0;
+    }
+    MapEntry *e = find_entry(inst, key);
+    if (e != NULL) {
+        if (e->kind == MAP_VAL_STRING) {
+            free(e->str_data);
+            e->str_data = NULL;
+        }
+        e->kind = MAP_VAL_POINT;
+        e->point_x = p->x;
+        e->point_y = p->y;
+        return 0.0;
+    }
+    e = (MapEntry *)calloc(1, sizeof(MapEntry));
+    if (e == NULL) {
+        return 1.0;
+    }
+    e->inst = inst;
+    e->key_data = copy_bytes(key->data, key->len);
+    if (e->key_data == NULL) {
+        free(e);
+        return 1.0;
+    }
+    e->key_len = key->len;
+    e->kind = MAP_VAL_POINT;
+    e->point_x = p->x;
+    e->point_y = p->y;
+    e->next = map_head;
+    map_head = e;
+    return 0.0;
+}
+
+double naxus_map_get_point_into(void *inst, const NaxusString *key, NaxusPoint *dest) {
+    if (dest == NULL) {
+        return 1.0;
+    }
+    MapEntry *e = find_entry(inst, key);
+    if (e == NULL || e->kind != MAP_VAL_POINT) {
+        dest->x = 0.0;
+        dest->y = 0.0;
+        return 1.0;
+    }
+    dest->x = e->point_x;
+    dest->y = e->point_y;
+    (void)inst;
+    return 0.0;
+}

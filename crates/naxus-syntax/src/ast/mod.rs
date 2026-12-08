@@ -1,4 +1,4 @@
-//! naxus AST（TypeScript 風・1 ファイル 1 クラス）。
+//! naxus AST（TypeScript 風・1 ファイル 1 トップレベル型）。
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SourceSpan {
@@ -23,7 +23,15 @@ pub struct Program {
 #[derive(Debug, Clone)]
 pub struct SourceFile {
     pub imports: Vec<ImportDecl>,
-    pub class: ClassDecl,
+    pub decl: FileDecl,
+}
+
+#[derive(Debug, Clone)]
+pub enum FileDecl {
+    Class(ClassDecl),
+    Struct(StructDecl),
+    /// `extern function …` のみ（例: `*-ffi.nx`）。
+    Extern(Vec<FunctionAst>),
 }
 
 #[derive(Debug, Clone)]
@@ -36,6 +44,19 @@ pub struct ImportDecl {
 pub enum TopLevel {
     Function(FunctionAst),
     Class(ClassDecl),
+    Struct(StructDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct StructDecl {
+    pub name: String,
+    pub fields: Vec<StructField>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructField {
+    pub name: String,
+    pub type_name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -54,14 +75,23 @@ pub struct CtorParam {
 #[derive(Debug, Clone)]
 pub struct MethodDecl {
     pub name: String,
-    pub params: Vec<String>,
+    pub params: Vec<MethodParam>,
     pub body: Block,
+}
+
+#[derive(Debug, Clone)]
+pub struct MethodParam {
+    pub name: String,
+    /// 省略時パーサが `double` を入れる。
+    pub type_name: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct FunctionAst {
     pub name: String,
-    pub params: Vec<String>,
+    pub params: Vec<MethodParam>,
+    /// `extern` の戻り型（例: `double` / `string` / `native`）。
+    pub return_type_name: String,
     pub body: Option<Block>,
     pub is_extern: bool,
 }
@@ -129,5 +159,23 @@ pub enum Expr {
     Variable {
         name: String,
         span: Option<SourceSpan>,
+    },
+    StructLit {
+        type_name: String,
+        fields: Vec<(String, Expr)>,
+    },
+    /// `new Map<string, Point> { ("k", { x: 1.0, y: 2.0 }) }` / `new Point { x: 1.0, y: 2.0 }` など。
+    New {
+        type_name: String,
+        type_args: Vec<String>,
+        /// Map 初期化子 `(key, value)` の列（struct の `new` では空）。
+        entries: Vec<(Expr, Expr)>,
+        /// struct の `new` 用フィールド（Map では空）。
+        struct_fields: Vec<(String, Expr)>,
+        span: Option<SourceSpan>,
+    },
+    /// 型注釈省略の struct リテラル（`{ x: 1.0, y: 2.0 }`）。
+    AnonStructLit {
+        fields: Vec<(String, Expr)>,
     },
 }

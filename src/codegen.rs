@@ -3,11 +3,14 @@
 use std::collections::HashMap;
 
 use naxus_syntax::ast::{
-    Block, ClassDecl, Expr, FunctionAst, Program, Stmt, TopLevel,
+    Block, ClassDecl, Expr, FunctionAst, Program, Stmt, StructDecl, TopLevel,
 };
 use naxus_syntax::di::{provider_order, resolve, ResolvedDi};
 use naxus_syntax::layout::arena_layout;
-use naxus_syntax::{entry_run_return_type, method_return_type, ValType};
+use naxus_syntax::{
+    entry_run_return_type, extern_param_types, extern_return_type, method_param_types,
+    method_return_type, ValType,
+};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub enum DiStorage {
@@ -32,23 +35,27 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
     out.push_str("declare double @naxus_http_serve(double, ptr, ptr)\n");
     out.push_str("declare double @naxus_kv_set(ptr, ptr)\n");
     out.push_str("declare ptr @naxus_kv_get(ptr)\n");
-    out.push_str("declare double @naxus_kv_del(ptr)\n\n");
+    out.push_str("declare double @naxus_kv_del(ptr)\n");
+    out.push_str("declare double @naxus_map_set_string(ptr, ptr, ptr)\n");
+    out.push_str("declare ptr @naxus_map_get_string(ptr, ptr)\n");
+    out.push_str("declare double @naxus_map_set_point(ptr, ptr, ptr)\n");
+    out.push_str("declare double @naxus_map_get_point_into(ptr, ptr, ptr)\n");
+    out.push_str("declare double @naxus_string_eq(ptr, ptr)\n");
 
     let mut string_literals: Vec<String> = Vec::new();
 
+    const LINKED_IN_RT: &[&str] = &["naxus_string_dup"];
     for item in &program.items {
         if let TopLevel::Function(f) = item {
-            if f.is_extern || f.body.is_none() {
-                out.push_str(&emit_declare_fn(f)?);
-                out.push('\n');
-            } else {
-                out.push_str(&emit_define_fn(f, &mut string_literals)?);
+            if f.is_extern && !LINKED_IN_RT.contains(&f.name.as_str()) {
+                out.push_str(&emit_declare_extern_fn(&di, f)?);
                 out.push('\n');
             }
         }
     }
 
     emit_class_types(&mut out, &di)?;
+    emit_struct_types(&mut out, &di)?;
     out.push('\n');
     emit_class_methods(&mut out, &di, &mut string_literals)?;
     emit_string_literals(&mut out, &string_literals);
@@ -75,6 +82,52 @@ fn init_symbol(class: &str) -> String {
     format!("{class}_init")
 }
 
+fn emit_struct_types(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
+    let mut names: Vec<_> = di.structs.keys().collect();
+    names.sort();
+    for name in names {
+        let st = di.structs.get(name).expect("validated");
+        out.push_str(&format!("{} = type {{ ", type_name(name)));
+        let fields: Vec<&str> = st
+            .fields
+            .iter()
+            .map(|f| llvm_struct_field_type(&f.type_name))
+            .collect();
+        out.push_str(&fields.join(", "));
+        out.push_str(" }\n");
+    }
+    Ok(())
+}
+
+fn llvm_struct_field_type(type_name: &str) -> &'static str {
+    match type_name {
+        "double" => "double",
+        "string" => "ptr",
+        _ => "ptr",
+    }
+}
+
+fn struct_field_val_type(decl: &StructDecl, field: &str) -> Result<ValType, String> {
+    let f = decl
+        .fields
+        .iter()
+        .find(|f| f.name == field)
+        .ok_or_else(|| format!("未知のフィールドです: {field}"))?;
+    match f.type_name.as_str() {
+        "double" => Ok(ValType::Double),
+        "string" => Ok(ValType::String),
+        other => Err(format!("未対応のフィールド型です: {other}")),
+    }
+}
+
+fn struct_field_index(decl: &StructDecl, field: &str) -> Result<u32, String> {
+    decl.fields
+        .iter()
+        .position(|f| f.name == field)
+        .map(|i| i as u32)
+        .ok_or_else(|| format!("未知のフィールドです: {field}"))
+}
+
 fn emit_class_types(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
     for name in &di.providers {
         let class = di.classes.get(name).expect("validated");
@@ -88,6 +141,9 @@ fn emit_class_types(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
             out.push_str(&format!("{} = type {{ {fields} }}\n", type_name(name)));
         }
     }
+    if di.classes.contains_key("Map") && !di.providers.iter().any(|n| n == "Map") {
+        out.push_str("%Map = type { }\n");
+    }
     Ok(())
 }
 
@@ -97,11 +153,24 @@ fn emit_class_methods(
     string_literals: &mut Vec<String>,
 ) -> Result<(), String> {
     for name in &di.providers {
+        if name == "Map" {
+            continue;
+        }
         let class = di.classes.get(name).expect("validated");
         out.push_str(&emit_class_init(class)?);
         out.push('\n');
         for method in &class.methods {
             out.push_str(&emit_class_method(di, class, method, string_literals)?);
+            out.push('\n');
+        }
+    }
+    if let Some(map_class) = di.classes.get("Map") {
+        if di.providers.iter().any(|n| n == "Map") {
+            out.push_str(&emit_class_init(map_class)?);
+            out.push('\n');
+        }
+        for method in &map_class.methods {
+            out.push_str(&emit_class_method(di, map_class, method, string_literals)?);
             out.push('\n');
         }
     }
@@ -139,10 +208,14 @@ fn emit_class_method(
     method: &naxus_syntax::ast::MethodDecl,
     string_literals: &mut Vec<String>,
 ) -> Result<String, String> {
+    if class.name == "Map" {
+        return emit_builtin_map_method(di, method);
+    }
     let return_type = method_return_type(di, &class.name, &method.name)
         .map_err(|d| d.to_string())?;
+    let param_types = method_param_types(di, method).map_err(|d| d.to_string())?;
     let mut param_names = vec!["this".to_string()];
-    param_names.extend(method.params.iter().cloned());
+    param_names.extend(method.params.iter().map(|p| p.name.clone()));
 
     let field_map: HashMap<String, (u32, String)> = class
         .ctor_params
@@ -153,6 +226,7 @@ fn emit_class_method(
 
     let mut emit = FnEmit::new_method(
         &param_names,
+        param_types,
         MethodContext {
             class_name: class.name.clone(),
             fields: field_map,
@@ -165,13 +239,23 @@ fn emit_class_method(
     if !emit.returned {
         return Err("メソッドは return で終わる必要があります".to_string());
     }
-    let ret_llvm = llvm_val_type(return_type);
+    let ret_llvm = llvm_val_type(&emit.return_type);
     let mut s = format!(
         "define {ret_llvm} @{}(ptr %this",
         method_symbol(&class.name, &method.name)
     );
     for p in &method.params {
-        s.push_str(&format!(", double %{p}"));
+        let ty = emit
+            .param_val_types
+            .get(&p.name)
+            .ok_or_else(|| format!("内部エラー: 仮引数型がありません: {}", p.name))?;
+        match ty {
+            ValType::Double => s.push_str(&format!(", double %{}", p.name)),
+            ValType::Struct(_) => s.push_str(&format!(", ptr %{}", p.name)),
+            ValType::String | ValType::Native | ValType::MapInstance { .. } => {
+                s.push_str(&format!(", ptr %{}", p.name))
+            }
+        }
     }
     s.push_str(") {\n");
     s.push_str(&emit.finish_body());
@@ -253,6 +337,12 @@ fn emit_inits_and_run(
             s.push_str("  call void @naxus_print_string(ptr %ret_s)\n");
             s.push_str("  %ret = fadd double 0.0, 0.0\n");
         }
+        ValType::Struct(_) => {
+            return Err("App.run() の戻りに struct は使えません（MVP）".to_string());
+        }
+        ValType::Native | ValType::MapInstance { .. } => {
+            return Err("App.run() の戻りに native / Map は使えません".to_string());
+        }
     }
     Ok(())
 }
@@ -289,32 +379,23 @@ entry:\n\
 }\n"
 }
 
-fn emit_declare_fn(func: &FunctionAst) -> Result<String, String> {
-    Ok(format!(
-        "declare double @{}({})",
-        llvm_fn_name(&func.name),
-        param_types_llvm(func.params.len())
-    ))
-}
-
-fn emit_define_fn(func: &FunctionAst, string_literals: &mut Vec<String>) -> Result<String, String> {
-    let body = func
-        .body
-        .as_ref()
-        .ok_or_else(|| "関数本体がありません".to_string())?;
-    let mut ctx = FnEmit::new_fn(&func.params, string_literals);
-    ctx.emit_block(body, false)?;
-    if !ctx.returned {
-        return Err("関数は return で終わる必要があります".to_string());
+fn emit_declare_extern_fn(di: &ResolvedDi, func: &FunctionAst) -> Result<String, String> {
+    let ret_ty = extern_return_type(di, func).map_err(|d| d.to_string())?;
+    let param_tys = extern_param_types(di, func).map_err(|d| d.to_string())?;
+    let mut params = Vec::new();
+    for p in &func.params {
+        let ty = param_tys
+            .get(&p.name)
+            .ok_or_else(|| format!("内部エラー: 仮引数型がありません: {}", p.name))?;
+        let llvm = llvm_val_type(ty);
+        params.push(format!("{llvm}"));
     }
-    let mut s = format!(
-        "define double @{}({}) {{\n",
-        llvm_fn_name(&func.name),
-        param_names_llvm(&func.params)
-    );
-    s.push_str(&ctx.finish_body());
-    s.push_str("}\n");
-    Ok(s)
+    Ok(format!(
+        "declare {} @{}({})",
+        llvm_val_type(&ret_ty),
+        &func.name,
+        params.join(", ")
+    ))
 }
 
 fn llvm_fn_name(name: &str) -> String {
@@ -350,6 +431,7 @@ struct EmittedBlock {
 
 struct FnEmit<'a> {
     param_names: HashMap<String, ()>,
+    param_val_types: HashMap<String, ValType>,
     local_allocas: HashMap<String, (String, ValType)>,
     entry_allocas: Vec<String>,
     blocks: Vec<EmittedBlock>,
@@ -365,21 +447,41 @@ struct FnEmit<'a> {
 
 impl<'a> FnEmit<'a> {
     fn new_fn(args: &[String], string_literals: &'a mut Vec<String>) -> Self {
-        Self::new_inner(args, None, None, ValType::Double, string_literals)
+        let param_val_types = args
+            .iter()
+            .map(|a| (a.clone(), ValType::Double))
+            .collect();
+        Self::new_inner(
+            args,
+            param_val_types,
+            None,
+            None,
+            ValType::Double,
+            string_literals,
+        )
     }
 
     fn new_method(
         args: &[String],
+        param_val_types: HashMap<String, ValType>,
         ctx: MethodContext,
         di: &'a ResolvedDi,
         return_type: ValType,
         string_literals: &'a mut Vec<String>,
     ) -> Self {
-        Self::new_inner(args, Some(ctx), Some(di), return_type, string_literals)
+        Self::new_inner(
+            args,
+            param_val_types,
+            Some(ctx),
+            Some(di),
+            return_type,
+            string_literals,
+        )
     }
 
     fn new_inner(
         args: &[String],
+        param_val_types: HashMap<String, ValType>,
         method_ctx: Option<MethodContext>,
         di: Option<&'a ResolvedDi>,
         return_type: ValType,
@@ -388,6 +490,7 @@ impl<'a> FnEmit<'a> {
         let param_names = args.iter().map(|a| (a.clone(), ())).collect();
         Self {
             param_names,
+            param_val_types,
             local_allocas: HashMap::new(),
             entry_allocas: Vec::new(),
             blocks: vec![EmittedBlock {
@@ -451,6 +554,11 @@ impl<'a> FnEmit<'a> {
     }
 
     fn declare_local(&mut self, name: &str, init: Option<&Expr>) -> Result<(), String> {
+        if let Some(Expr::New { .. }) = init {
+            let (v, ty) = self.emit_expr(init.as_ref().unwrap())?;
+            self.local_allocas.insert(name.to_string(), (v, ty));
+            return Ok(());
+        }
         let ty = if let Some(init_expr) = init {
             self.emit_expr(init_expr)?.1
         } else {
@@ -466,17 +574,30 @@ impl<'a> FnEmit<'a> {
                 self.entry_allocas
                     .push(format!("  {ptr} = alloca ptr, align 8"));
             }
+            ValType::Struct(ref struct_name) => {
+                self.entry_allocas.push(format!(
+                    "  {ptr} = alloca {}, align 8",
+                    type_name(struct_name)
+                ));
+            }
+            ValType::Native => {
+                self.entry_allocas
+                    .push(format!("  {ptr} = alloca ptr, align 8"));
+            }
+            ValType::MapInstance { .. } => {
+                return Err("内部エラー: Map は new Map<…> { … } で初期化してください".to_string());
+            }
         }
         self.local_allocas
-            .insert(name.to_string(), (ptr.clone(), ty));
+            .insert(name.to_string(), (ptr.clone(), ty.clone()));
         if let Some(init_expr) = init {
             let (v, _) = self.emit_expr(init_expr)?;
-            self.store_val(&ptr, ty, &v);
+            self.store_val(&ptr, ty, &v)?;
         }
         Ok(())
     }
 
-    fn store_val(&mut self, ptr: &str, ty: ValType, val: &str) {
+    fn store_val(&mut self, ptr: &str, ty: ValType, val: &str) -> Result<(), String> {
         match ty {
             ValType::Double => {
                 self.emit_line(format!("  store double {val}, ptr {ptr}, align 8"));
@@ -486,17 +607,70 @@ impl<'a> FnEmit<'a> {
                 self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {val})"));
                 self.emit_line(format!("  store ptr {dup}, ptr {ptr}, align 8"));
             }
+            ValType::Struct(struct_name) => {
+                self.emit_struct_copy(ptr, val, &struct_name)?;
+            }
+            ValType::Native | ValType::MapInstance { .. } => {
+                self.emit_line(format!("  store ptr {val}, ptr {ptr}, align 8"));
+            }
         }
+        Ok(())
     }
 
-    fn load_local(&mut self, ptr: &str, ty: ValType) -> String {
+    fn emit_struct_copy(&mut self, dest: &str, src: &str, struct_name: &str) -> Result<(), String> {
+        let di = self
+            .di
+            .as_ref()
+            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
+        let decl = di
+            .structs
+            .get(struct_name)
+            .ok_or_else(|| format!("struct が見つかりません: {struct_name}"))?;
+        for (i, field) in decl.fields.iter().enumerate() {
+            let src_gep = self.fresh_tmp();
+            self.emit_line(format!(
+                "  {src_gep} = getelementptr {}, ptr {src}, i32 0, i32 {i}",
+                type_name(struct_name)
+            ));
+            let dest_gep = self.fresh_tmp();
+            self.emit_line(format!(
+                "  {dest_gep} = getelementptr {}, ptr {dest}, i32 0, i32 {i}",
+                type_name(struct_name)
+            ));
+            match field.type_name.as_str() {
+                "double" => {
+                    let v = self.fresh_tmp();
+                    self.emit_line(format!(
+                        "  {v} = load double, ptr {src_gep}, align 8"
+                    ));
+                    self.emit_line(format!(
+                        "  store double {v}, ptr {dest_gep}, align 8"
+                    ));
+                }
+                "string" => {
+                    let v = self.fresh_tmp();
+                    self.emit_line(format!("  {v} = load ptr, ptr {src_gep}, align 8"));
+                    let dup = self.fresh_tmp();
+                    self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {v})"));
+                    self.emit_line(format!("  store ptr {dup}, ptr {dest_gep}, align 8"));
+                }
+                other => return Err(format!("未対応のフィールド型です: {other}")),
+            }
+        }
+        Ok(())
+    }
+
+    fn load_local(&mut self, ptr: &str, ty: &ValType) -> String {
         let tmp = self.fresh_tmp();
         match ty {
             ValType::Double => {
                 self.emit_line(format!("  {tmp} = load double, ptr {ptr}, align 8"));
             }
-            ValType::String => {
+            ValType::String | ValType::Native | ValType::MapInstance { .. } => {
                 self.emit_line(format!("  {tmp} = load ptr, ptr {ptr}, align 8"));
+            }
+            ValType::Struct(_) => {
+                return ptr.to_string();
             }
         }
         tmp
@@ -521,7 +695,7 @@ impl<'a> FnEmit<'a> {
             }
             Stmt::Return(expr) => {
                 let (v, _) = self.emit_expr(expr)?;
-                let ret_llvm = llvm_val_type(self.return_type);
+                let ret_llvm = llvm_val_type(&self.return_type);
                 self.emit_line(format!("  ret {ret_llvm} {v}"));
                 self.returned = true;
                 Ok(None)
@@ -677,6 +851,96 @@ impl<'a> FnEmit<'a> {
         Ok((tmp, ValType::Double))
     }
 
+    fn emit_struct_field_load(
+        &mut self,
+        struct_name: &str,
+        struct_ptr: &str,
+        field: &str,
+    ) -> Result<(String, ValType), String> {
+        let di = self
+            .di
+            .as_ref()
+            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
+        let decl = di
+            .structs
+            .get(struct_name)
+            .ok_or_else(|| format!("struct が見つかりません: {struct_name}"))?;
+        let idx = struct_field_index(decl, field)?;
+        let fty = struct_field_val_type(decl, field)?;
+        let gep = self.fresh_tmp();
+        self.emit_line(format!(
+            "  {gep} = getelementptr {}, ptr {struct_ptr}, i32 0, i32 {idx}",
+            type_name(struct_name)
+        ));
+        let loaded = self.fresh_tmp();
+        match fty {
+            ValType::Double => {
+                self.emit_line(format!(
+                    "  {loaded} = load double, ptr {gep}, align 8"
+                ));
+            }
+            ValType::String => {
+                self.emit_line(format!("  {loaded} = load ptr, ptr {gep}, align 8"));
+            }
+            ValType::Struct(_) => {
+                return Err("struct の入れ子フィールドは未対応です".to_string());
+            }
+            ValType::Native | ValType::MapInstance { .. } => {
+                return Err("struct フィールドに native / Map は使えません".to_string());
+            }
+        }
+        Ok((loaded, fty))
+    }
+
+    fn emit_struct_lit(
+        &mut self,
+        st_name: &str,
+        fields: &[(String, Expr)],
+    ) -> Result<(String, ValType), String> {
+        let di = self
+            .di
+            .as_ref()
+            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
+        let decl = di
+            .structs
+            .get(st_name)
+            .ok_or_else(|| format!("struct が見つかりません: {st_name}"))?;
+        let tmp = self.fresh_tmp();
+        self.entry_allocas.push(format!(
+            "  {tmp} = alloca {}, align 8",
+            type_name(st_name)
+        ));
+        for (i, field_decl) in decl.fields.iter().enumerate() {
+            let (_, expr) = fields
+                .iter()
+                .find(|(n, _)| n == &field_decl.name)
+                .ok_or_else(|| format!("struct リテラルにフィールド {} がありません", field_decl.name))?;
+            let (v, val_ty) = self.emit_expr(expr)?;
+            let gep = self.fresh_tmp();
+            self.emit_line(format!(
+                "  {gep} = getelementptr {}, ptr {tmp}, i32 0, i32 {i}",
+                type_name(st_name)
+            ));
+            match val_ty {
+                ValType::Double => {
+                    self.emit_line(format!("  store double {v}, ptr {gep}, align 8"));
+                }
+                ValType::String => {
+                    let dup = self.fresh_tmp();
+                    self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {v})"));
+                    self.emit_line(format!("  store ptr {dup}, ptr {gep}, align 8"));
+                }
+                ValType::Struct(_) => {
+                    return Err("struct リテラルに struct フィールドは未対応です".to_string());
+                }
+                ValType::Native | ValType::MapInstance { .. } => {
+                    return Err("struct リテラルに native / Map フィールドは未対応です".to_string());
+                }
+            }
+        }
+        Ok((tmp, ValType::Struct(st_name.to_string())))
+    }
+
     fn emit_kv_set(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
         if args.len() != 2 {
             return Err("Kv.set は 2 引数です".to_string());
@@ -740,23 +1004,62 @@ impl<'a> FnEmit<'a> {
                 let id = intern_string_literal(self.string_literals, s);
                 Ok((format!("@naxus.str.{id}"), ValType::String))
             }
-            Expr::This => Ok(("%this".to_string(), ValType::Double)),
+            Expr::This => Ok(("%this".to_string(), ValType::Native)),
             Expr::Variable { name, span: _ } => {
                 if self.param_names.contains_key(name) {
                     if name == "this" {
-                        return Ok(("%this".to_string(), ValType::Double));
+                        return Ok(("%this".to_string(), ValType::Native));
+                    }
+                    if let Some(ty) = self.param_val_types.get(name) {
+                        return match ty {
+                            ValType::Struct(_) | ValType::Native => {
+                                Ok((format!("%{name}"), ty.clone()))
+                            }
+                            ValType::Double => Ok((format!("%{name}"), ValType::Double)),
+                            ValType::String => Ok((format!("%{name}"), ValType::String)),
+                            ValType::MapInstance { .. } => {
+                                Err("メソッド仮引数に Map は使えません".to_string())
+                            }
+                        };
                     }
                     return Ok((format!("%{name}"), ValType::Double));
                 }
                 if let Some((ptr, ty)) = self.local_allocas.get(name).cloned() {
-                    Ok((self.load_local(&ptr, ty), ty))
+                    match ty {
+                        ValType::Struct(_) | ValType::MapInstance { .. } => Ok((ptr, ty)),
+                        _ => Ok((self.load_local(&ptr, &ty), ty)),
+                    }
                 } else {
                     Err(format!("未定義の変数です: {name}"))
                 }
             }
             Expr::Field { object, field } => {
+                let (obj, obj_ty) = self.emit_expr(object)?;
+                if let ValType::Struct(struct_name) = obj_ty {
+                    return self.emit_struct_field_load(&struct_name, &obj, field);
+                }
+                if !matches!(object.as_ref(), Expr::This) {
+                    return Err("フィールドアクセスは struct 変数または this を想定しています".to_string());
+                }
                 let (ptr, _) = self.emit_field_ptr(object, field)?;
                 Ok((ptr, ValType::Double))
+            }
+            Expr::StructLit { type_name, fields } => self.emit_struct_lit(type_name, fields),
+            Expr::AnonStructLit { fields } => {
+                Err("匿名 struct は単独ではコード生成できません".to_string())
+            }
+            Expr::New {
+                type_name,
+                type_args,
+                entries,
+                struct_fields,
+                span: _,
+            } => {
+                if type_name == "Map" {
+                    self.emit_new_map(type_name, type_args, entries)
+                } else {
+                    self.emit_struct_lit(type_name, struct_fields)
+                }
             }
             Expr::MethodCall {
                 receiver,
@@ -791,6 +1094,11 @@ impl<'a> FnEmit<'a> {
                             )),
                         };
                     }
+                    if let Some((recv_ptr, ValType::MapInstance { .. })) =
+                        self.local_allocas.get(name).cloned()
+                    {
+                        return self.emit_user_map_method(recv_ptr, method, args);
+                    }
                     return Err(format!("未定義の変数です: {name}"));
                 }
                 let (recv_ptr, recv_class) = match receiver.as_ref() {
@@ -800,15 +1108,40 @@ impl<'a> FnEmit<'a> {
                 let di = self
                     .di
                     .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
+                let recv_class_decl = di
+                    .classes
+                    .get(&recv_class)
+                    .ok_or_else(|| format!("クラスが見つかりません: {recv_class}"))?;
+                let m = recv_class_decl
+                    .methods
+                    .iter()
+                    .find(|m| m.name == *method)
+                    .ok_or_else(|| format!("class {recv_class} にメソッド {method} がありません"))?;
+                let param_tys = method_param_types(di, m).map_err(|d| d.to_string())?;
                 let ret_ty =
                     method_return_type(di, &recv_class, method).map_err(|d| d.to_string())?;
                 let mut arg_vals = vec![format!("ptr {recv_ptr}")];
-                for arg in args {
-                    let (v, _) = self.emit_expr(arg)?;
-                    arg_vals.push(format!("double {v}"));
+                for (arg, p) in args.iter().zip(&m.params) {
+                    let expected = param_tys
+                        .get(&p.name)
+                        .ok_or_else(|| format!("内部エラー: 仮引数型がありません: {}", p.name))?;
+                    let (v, got) = self.emit_expr(arg)?;
+                    if got != *expected {
+                        return Err(format!(
+                            "引数 `{}` の型が合いません（codegen）",
+                            p.name
+                        ));
+                    }
+                    match expected {
+                        ValType::Double => arg_vals.push(format!("double {v}")),
+                        ValType::Struct(_) => arg_vals.push(format!("ptr {v}")),
+                        ValType::String | ValType::Native | ValType::MapInstance { .. } => {
+                            arg_vals.push(format!("ptr {v}"))
+                        }
+                    }
                 }
                 let tmp = self.fresh_tmp();
-                let ret_llvm = llvm_val_type(ret_ty);
+                let ret_llvm = llvm_val_type(&ret_ty);
                 self.emit_line(format!(
                     "  {tmp} = call {ret_llvm} @{}({})",
                     method_symbol(&recv_class, method),
@@ -822,23 +1155,7 @@ impl<'a> FnEmit<'a> {
                 then_expr,
                 else_expr,
             } => self.emit_ternary(cond, then_expr, else_expr),
-            Expr::Call { callee, args } => {
-                let mut arg_vals = Vec::with_capacity(args.len());
-                for arg in args {
-                    arg_vals.push(self.emit_expr(arg)?.0);
-                }
-                let tmp = self.fresh_tmp();
-                let list = arg_vals
-                    .iter()
-                    .map(|v| format!("double {v}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                self.emit_line(format!(
-                    "  {tmp} = call double @{}({list})",
-                    llvm_fn_name(callee)
-                ));
-                Ok((tmp, ValType::Double))
-            }
+            Expr::Call { callee, args } => self.emit_extern_call(callee, args),
             Expr::Assign { name, value } => self.emit_assign(name, value),
         }
     }
@@ -878,10 +1195,13 @@ impl<'a> FnEmit<'a> {
                     "  {phi} = phi double [ {then_val}, %{then_label} ], [ {else_val}, %{else_label} ]"
                 ));
             }
-            ValType::String => {
+            ValType::String | ValType::Native | ValType::MapInstance { .. } => {
                 self.emit_line(format!(
                     "  {phi} = phi ptr [ {then_val}, %{then_label} ], [ {else_val}, %{else_label} ]"
                 ));
+            }
+            ValType::Struct(_) => {
+                return Err("三項演算子に struct は使えません（MVP）".to_string());
             }
         }
         Ok((phi, val_ty))
@@ -932,15 +1252,218 @@ impl<'a> FnEmit<'a> {
         if vt != ty {
             return Err(format!("変数 {name} への代入の型が一致しません"));
         }
-        self.store_val(&ptr, ty, &v);
+        self.store_val(&ptr, ty, &v)?;
         Ok((v, vt))
+    }
+
+    fn emit_new_map(
+        &mut self,
+        type_name: &str,
+        type_args: &[String],
+        entries: &[(Expr, Expr)],
+    ) -> Result<(String, ValType), String> {
+        if type_args.len() != 2 {
+            return Err("new Map は型引数 2 個が必要です".to_string());
+        }
+        let key_type = type_args[0].clone();
+        let value_type = type_args[1].clone();
+        let ptr = self.fresh_tmp();
+        self.entry_allocas
+            .push(format!("  {ptr} = alloca %Map, align 8"));
+        for (key, value) in entries {
+            let (k, _) = self.emit_expr(key)?;
+            if value_type == "string" {
+                let (v, _) = self.emit_expr(value)?;
+                self.emit_line(format!(
+                    "  call double @naxus_map_set_string(ptr {ptr}, ptr {k}, ptr {v})"
+                ));
+            } else {
+                let vptr = self.emit_map_value_struct(&value_type, value)?;
+                self.emit_line(format!(
+                    "  call double @naxus_map_set_point(ptr {ptr}, ptr {k}, ptr {vptr})"
+                ));
+            }
+        }
+        Ok((
+            ptr,
+            ValType::MapInstance {
+                key_type,
+                value_type,
+            },
+        ))
+    }
+
+    fn emit_map_value_struct(
+        &mut self,
+        struct_name: &str,
+        expr: &Expr,
+    ) -> Result<String, String> {
+        match expr {
+            Expr::New {
+                type_name,
+                struct_fields,
+                entries,
+                type_args,
+                ..
+            } if entries.is_empty() && type_args.is_empty() => {
+                let (p, _) = self.emit_struct_lit(type_name, struct_fields)?;
+                Ok(p)
+            }
+            Expr::AnonStructLit { fields } => {
+                let (p, _) = self.emit_struct_lit(struct_name, fields)?;
+                Ok(p)
+            }
+            other => {
+                let (p, ty) = self.emit_expr(other)?;
+                if ty != ValType::Struct(struct_name.to_string()) {
+                    return Err("Map 初期化の値の型が合いません".to_string());
+                }
+                Ok(p)
+            }
+        }
+    }
+
+    fn emit_user_map_method(
+        &mut self,
+        recv_ptr: String,
+        method: &str,
+        args: &[Expr],
+    ) -> Result<(String, ValType), String> {
+        let di = self
+            .di
+            .as_ref()
+            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
+        let map_class = di
+            .classes
+            .get("Map")
+            .ok_or_else(|| "組み込み Map がありません".to_string())?;
+        let m = map_class
+            .methods
+            .iter()
+            .find(|m| m.name == method)
+            .ok_or_else(|| format!("Map にメソッド {method} がありません"))?;
+        let param_tys = method_param_types(di, m).map_err(|d| d.to_string())?;
+        let ret_ty = method_return_type(di, "Map", method).map_err(|d| d.to_string())?;
+        let mut arg_vals = vec![format!("ptr {recv_ptr}")];
+        for (arg, p) in args.iter().zip(&m.params) {
+            let expected = param_tys
+                .get(&p.name)
+                .ok_or_else(|| format!("内部エラー: 仮引数型がありません: {}", p.name))?;
+            let (v, got) = self.emit_expr(arg)?;
+            if got != *expected {
+                return Err(format!(
+                    "引数 `{}` の型が合いません（codegen）",
+                    p.name
+                ));
+            }
+            match expected {
+                ValType::Double => arg_vals.push(format!("double {v}")),
+                ValType::Struct(_) => arg_vals.push(format!("ptr {v}")),
+                ValType::String | ValType::Native => arg_vals.push(format!("ptr {v}")),
+                ValType::MapInstance { .. } => {
+                    return Err("Map メソッド引数に Map は渡せません".to_string())
+                }
+            }
+        }
+        let tmp = self.fresh_tmp();
+        let ret_llvm = llvm_val_type(&ret_ty);
+        self.emit_line(format!(
+            "  {tmp} = call {ret_llvm} @{}({})",
+            method_symbol("Map", method),
+            arg_vals.join(", ")
+        ));
+        Ok((tmp, ret_ty))
+    }
+
+    fn emit_extern_call(
+        &mut self,
+        callee: &str,
+        args: &[Expr],
+    ) -> Result<(String, ValType), String> {
+        let di = self
+            .di
+            .as_ref()
+            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
+        let func = di
+            .extern_fns
+            .get(callee)
+            .ok_or_else(|| format!("未定義の extern 関数です: {callee}"))?;
+        let param_tys = extern_param_types(di, func).map_err(|d| d.to_string())?;
+        let ret_ty = extern_return_type(di, func).map_err(|d| d.to_string())?;
+        let mut arg_vals = Vec::new();
+        for (arg, p) in args.iter().zip(&func.params) {
+            let expected = param_tys
+                .get(&p.name)
+                .ok_or_else(|| format!("内部エラー: 仮引数型がありません: {}", p.name))?;
+            let (v, got) = self.emit_expr(arg)?;
+            if got != *expected {
+                return Err(format!(
+                    "引数 `{}` の型が合いません（codegen）",
+                    p.name
+                ));
+            }
+            let llvm = llvm_val_type(expected);
+            arg_vals.push(format!("{llvm} {v}"));
+        }
+        let tmp = self.fresh_tmp();
+        let ret_llvm = llvm_val_type(&ret_ty);
+        self.emit_line(format!(
+            "  {tmp} = call {ret_llvm} @{callee}({})",
+            arg_vals.join(", ")
+        ));
+        Ok((tmp, ret_ty))
     }
 }
 
-fn llvm_val_type(ty: ValType) -> &'static str {
+fn emit_builtin_map_method(
+    di: &ResolvedDi,
+    method: &naxus_syntax::ast::MethodDecl,
+) -> Result<String, String> {
+    let return_type = method_return_type(di, "Map", &method.name).map_err(|d| d.to_string())?;
+    let param_types = method_param_types(di, method).map_err(|d| d.to_string())?;
+    let ret_llvm = llvm_val_type(&return_type);
+    let sym = method_symbol("Map", &method.name);
+    let mut s = format!("define {ret_llvm} @{sym}(ptr %this");
+    for p in &method.params {
+        let ty = param_types
+            .get(&p.name)
+            .ok_or_else(|| format!("内部エラー: 仮引数型がありません: {}", p.name))?;
+        let llvm = llvm_val_type(ty);
+        s.push_str(&format!(", {llvm} %{}", p.name));
+    }
+    s.push_str(") {\nentry:\n");
+    match method.name.as_str() {
+        "setString" => {
+            s.push_str("  call double @naxus_map_set_string(ptr %this, ptr %key, ptr %v)\n");
+            s.push_str("  ret double 0.0\n");
+        }
+        "getString" => {
+            s.push_str("  %raw = call ptr @naxus_map_get_string(ptr %this, ptr %key)\n");
+            s.push_str("  %dup = call ptr @naxus_string_dup(ptr %raw)\n  ret ptr %dup\n");
+        }
+        "setPoint" => {
+            s.push_str("  call double @naxus_map_set_point(ptr %this, ptr %key, ptr %p)\n");
+            s.push_str("  ret double 0.0\n");
+        }
+        "getPointInto" => {
+            s.push_str(
+                "  call double @naxus_map_get_point_into(ptr %this, ptr %key, ptr %dest)\n",
+            );
+            s.push_str("  ret double 0.0\n");
+        }
+        other => {
+            return Err(format!("組み込み Map.{other} は未実装です"));
+        }
+    }
+    s.push_str("}\n");
+    Ok(s)
+}
+
+fn llvm_val_type(ty: &ValType) -> &'static str {
     match ty {
         ValType::Double => "double",
-        ValType::String => "ptr",
+        ValType::String | ValType::Native | ValType::MapInstance { .. } => "ptr",
+        ValType::Struct(_) => "ptr",
     }
 }
 

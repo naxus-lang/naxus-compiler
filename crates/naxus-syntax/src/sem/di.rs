@@ -2,8 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ast::{ClassDecl, Program, TopLevel};
+use crate::ast::{
+    Block, ClassDecl, Expr, FunctionAst, MethodParam, Program, Stmt, StructDecl, TopLevel,
+};
 use crate::naming::class_to_kebab_stem;
+use crate::sem::builtin::{synthetic_map_class, MAP_BUILTIN};
 
 const ENTRY_CLASS: &str = "App";
 const ENTRY_METHOD: &str = "run";
@@ -11,6 +14,8 @@ const ENTRY_METHOD: &str = "run";
 #[derive(Debug, Clone)]
 pub struct ResolvedDi {
     pub classes: HashMap<String, ClassDecl>,
+    pub structs: HashMap<String, StructDecl>,
+    pub extern_fns: HashMap<String, FunctionAst>,
     pub providers: Vec<String>,
     pub entry_class: String,
     pub entry_method: String,
@@ -18,15 +23,33 @@ pub struct ResolvedDi {
 
 pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
     let mut classes = HashMap::new();
+    let mut structs = HashMap::new();
+    let mut extern_fns = HashMap::new();
 
     for item in &program.items {
-        let TopLevel::Class(c) = item else {
-            continue;
-        };
-        if classes.contains_key(&c.name) {
-            return Err(format!("クラス名が重複しています: {}", c.name));
+        match item {
+            TopLevel::Class(c) => {
+                if classes.contains_key(&c.name) {
+                    return Err(format!("クラス名が重複しています: {}", c.name));
+                }
+                classes.insert(c.name.clone(), c.clone());
+            }
+            TopLevel::Struct(s) => {
+                if structs.contains_key(&s.name) {
+                    return Err(format!("struct 名が重複しています: {}", s.name));
+                }
+                structs.insert(s.name.clone(), s.clone());
+            }
+            TopLevel::Function(f) => {
+                if !f.is_extern {
+                    return Err(format!("トップレベル関数 `{}` は MVP では extern のみです", f.name));
+                }
+                if extern_fns.contains_key(&f.name) {
+                    return Err(format!("extern 関数名が重複しています: {}", f.name));
+                }
+                extern_fns.insert(f.name.clone(), f.clone());
+            }
         }
-        classes.insert(c.name.clone(), c.clone());
     }
 
     let app = classes
@@ -36,11 +59,23 @@ pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
         return Err(format!("class {ENTRY_CLASS} に run() が必要です"));
     }
 
+    if classes.contains_key(MAP_BUILTIN) {
+        return Err(format!(
+            "class {MAP_BUILTIN} は組み込みです（ユーザー定義の class {MAP_BUILTIN} は書けません）"
+        ));
+    }
+    if program_uses_builtin_map(&program, &classes) {
+        classes.insert(MAP_BUILTIN.to_string(), synthetic_map_class());
+        inject_runtime_externs(&mut extern_fns);
+    }
+
     let providers = closure_from_entry(ENTRY_CLASS, &classes)?;
     topo_sort_providers(&providers, &classes)?;
 
     Ok(ResolvedDi {
         classes,
+        structs,
+        extern_fns,
         providers,
         entry_class: ENTRY_CLASS.to_string(),
         entry_method: ENTRY_METHOD.to_string(),
@@ -152,6 +187,123 @@ fn topo_sort_providers(
 
 fn method_exists(class: &ClassDecl, method: &str) -> bool {
     class.methods.iter().any(|m| m.name == method)
+}
+
+pub fn program_uses_builtin_map(
+    program: &Program,
+    classes: &std::collections::HashMap<String, ClassDecl>,
+) -> bool {
+    for item in &program.items {
+        let TopLevel::Class(class) = item else {
+            continue;
+        };
+        for p in &class.ctor_params {
+            if p.type_name == MAP_BUILTIN {
+                return true;
+            }
+        }
+        for method in &class.methods {
+            if block_uses_map(&method.body) {
+                return true;
+            }
+        }
+    }
+    let _ = classes;
+    false
+}
+
+fn block_uses_map(block: &Block) -> bool {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Let { init, .. } => {
+                if init.as_ref().is_some_and(expr_uses_map) {
+                    return true;
+                }
+            }
+            Stmt::Return(e) | Stmt::Expr(e) => {
+                if expr_uses_map(e) {
+                    return true;
+                }
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                if expr_uses_map(cond)
+                    || block_uses_map(then_branch)
+                    || else_branch.as_ref().is_some_and(|b| block_uses_map(b))
+                {
+                    return true;
+                }
+            }
+            Stmt::For { init, cond, step, body } => {
+                if init
+                    .as_ref()
+                    .is_some_and(|s| stmt_uses_map_init(s))
+                    || cond.as_ref().is_some_and(expr_uses_map)
+                    || step.as_ref().is_some_and(expr_uses_map)
+                    || block_uses_map(body)
+                {
+                    return true;
+                }
+            }
+            Stmt::Block(b) => {
+                if block_uses_map(b) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn stmt_uses_map_init(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Let { init, .. } => init.as_ref().is_some_and(expr_uses_map),
+        _ => false,
+    }
+}
+
+fn expr_uses_map(expr: &Expr) -> bool {
+    match expr {
+        Expr::New { type_name, .. } => type_name == MAP_BUILTIN,
+        Expr::AnonStructLit { .. } => false,
+        Expr::Call { args, .. } => args.iter().any(expr_uses_map),
+        Expr::MethodCall { receiver, args, .. } => {
+            expr_uses_map(receiver) || args.iter().any(expr_uses_map)
+        }
+        Expr::Binary { left, right, .. } => expr_uses_map(left) || expr_uses_map(right),
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => expr_uses_map(cond) || expr_uses_map(then_expr) || expr_uses_map(else_expr),
+        Expr::Field { object, .. } => expr_uses_map(object),
+        Expr::Assign { value, .. } => expr_uses_map(value),
+        Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_map(e)),
+        Expr::Variable { .. } | Expr::This | Expr::Number(_) | Expr::String(_) => false,
+    }
+}
+
+fn inject_runtime_externs(extern_fns: &mut std::collections::HashMap<String, FunctionAst>) {
+    let eq = FunctionAst {
+        name: "naxus_string_eq".to_string(),
+        params: vec![
+            MethodParam {
+                name: "a".to_string(),
+                type_name: "string".to_string(),
+            },
+            MethodParam {
+                name: "b".to_string(),
+                type_name: "string".to_string(),
+            },
+        ],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns.entry(eq.name.clone()).or_insert(eq);
 }
 
 #[cfg(test)]

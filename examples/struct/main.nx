@@ -1,0 +1,11 @@
+import { Point } from './point.nx';
+import { GeometryService } from './geometry-service.nx';
+
+class App {
+  constructor(private geo: GeometryService) {}
+
+  run() {
+    let p = new Point { x: 3.0, y: 4.0 };
+    return this.geo.lengthSq(p);
+  }
+}

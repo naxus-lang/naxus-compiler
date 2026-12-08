@@ -3,9 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::ast::{ClassDecl, Program, TopLevel};
+use crate::ast::{ClassDecl, FileDecl, FunctionAst, Program, StructDecl, TopLevel};
 use crate::naming::{class_to_kebab_stem, kebab_stem_to_class};
 use crate::parser::parse_source_file;
+use crate::sem::builtin::MAP_BUILTIN;
 use crate::sem::types::is_primitive_type;
 
 const ENTRY_CLASS: &str = "App";
@@ -23,10 +24,29 @@ pub fn load_program(entry: &Path) -> Result<Program, String> {
     }
 
     let mut classes: HashMap<String, ClassDecl> = HashMap::new();
+    let mut structs: HashMap<String, StructDecl> = HashMap::new();
     let mut class_files: HashMap<String, PathBuf> = HashMap::new();
+    let mut struct_files: HashMap<String, PathBuf> = HashMap::new();
+    let mut extern_fns: HashMap<String, FunctionAst> = HashMap::new();
     let mut visiting: HashSet<PathBuf> = HashSet::new();
-    load_file(&entry, &mut classes, &mut class_files, &mut visiting)?;
-    validate_ctor_dependencies(&classes, &class_files)?;
+    let mut loaded_files: HashSet<PathBuf> = HashSet::new();
+    load_file(
+        &entry,
+        &mut classes,
+        &mut structs,
+        &mut extern_fns,
+        &mut class_files,
+        &mut struct_files,
+        &mut visiting,
+        &mut loaded_files,
+    )?;
+    if classes.contains_key(MAP_BUILTIN) {
+        return Err(format!(
+            "class {MAP_BUILTIN} は組み込みです（ユーザー定義の class {MAP_BUILTIN} は書けません）"
+        ));
+    }
+
+    validate_ctor_dependencies(&classes, &class_files, &structs)?;
 
     let app = classes
         .get(ENTRY_CLASS)
@@ -36,28 +56,48 @@ pub fn load_program(entry: &Path) -> Result<Program, String> {
         return Err(format!("class {ENTRY_CLASS} に run() が必要です"));
     }
 
-    let mut items: Vec<TopLevel> = classes.into_values().map(TopLevel::Class).collect();
-    items.sort_by(|a, b| class_name(a).cmp(class_name(b)));
+    let mut items: Vec<TopLevel> = classes
+        .into_values()
+        .map(TopLevel::Class)
+        .chain(structs.into_values().map(TopLevel::Struct))
+        .chain(extern_fns.values().cloned().map(TopLevel::Function))
+        .collect();
+    items.sort_by(|a, b| top_level_name(a).cmp(top_level_name(b)));
 
     Ok(Program { items })
 }
 
-fn class_name(item: &TopLevel) -> &str {
+fn top_level_name(item: &TopLevel) -> &str {
     match item {
         TopLevel::Class(c) => &c.name,
+        TopLevel::Struct(s) => &s.name,
         TopLevel::Function(f) => &f.name,
     }
+}
+
+fn is_ffi_file(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| stem.ends_with("-ffi"))
 }
 
 fn load_file(
     path: &Path,
     classes: &mut HashMap<String, ClassDecl>,
+    structs: &mut HashMap<String, StructDecl>,
+    extern_fns: &mut HashMap<String, FunctionAst>,
     class_files: &mut HashMap<String, PathBuf>,
+    struct_files: &mut HashMap<String, PathBuf>,
     visiting: &mut HashSet<PathBuf>,
+    loaded_files: &mut HashSet<PathBuf>,
 ) -> Result<(), String> {
     let canonical = path
         .canonicalize()
         .map_err(|_| format!("ファイルを解決できません: {}", path.display()))?;
+
+    if loaded_files.contains(&canonical) {
+        return Ok(());
+    }
 
     if !visiting.insert(canonical.clone()) {
         return Err(format!(
@@ -76,45 +116,113 @@ fn load_file(
         }
     })?;
 
-    validate_class_name_for_file(&canonical, &unit.class.name)?;
-
-    if classes.contains_key(&unit.class.name) {
-        return Err(format!("クラス名が重複しています: {}", unit.class.name));
+    match &unit.decl {
+        FileDecl::Class(class) => {
+            validate_type_name_for_file(&canonical, &class.name)?;
+            if classes.contains_key(&class.name) {
+                return Err(format!("クラス名が重複しています: {}", class.name));
+            }
+            if structs.contains_key(&class.name) {
+                return Err(format!("型名が class と struct で重複しています: {}", class.name));
+            }
+            let class_name = class.name.clone();
+            classes.insert(class_name.clone(), class.clone());
+            class_files.insert(class_name, canonical.clone());
+        }
+        FileDecl::Struct(st) => {
+            validate_type_name_for_file(&canonical, &st.name)?;
+            validate_struct_fields(path, st)?;
+            if structs.contains_key(&st.name) {
+                return Err(format!("struct 名が重複しています: {}", st.name));
+            }
+            if classes.contains_key(&st.name) {
+                return Err(format!("型名が class と struct で重複しています: {}", st.name));
+            }
+            let struct_name = st.name.clone();
+            structs.insert(struct_name.clone(), st.clone());
+            struct_files.insert(struct_name, canonical.clone());
+        }
+        FileDecl::Extern(fns) => {
+            if !is_ffi_file(&canonical) {
+                return Err(format!(
+                    "{}: extern 専用ファイル名は `*-ffi.nx` にしてください",
+                    path.display()
+                ));
+            }
+            for f in fns {
+                if extern_fns.contains_key(&f.name) {
+                    return Err(format!("extern 関数名が重複しています: {}", f.name));
+                }
+                extern_fns.insert(f.name.clone(), f.clone());
+            }
+        }
     }
 
-    let class_name = unit.class.name.clone();
-    classes.insert(class_name.clone(), unit.class);
-    class_files.insert(class_name, canonical.clone());
+    loaded_files.insert(canonical.clone());
 
     for import in unit.imports {
         let resolved = resolve_import_path(&canonical, &import.path)?;
-        let expected = expected_class_from_path(&resolved)?;
+        load_file(
+            &resolved,
+            classes,
+            structs,
+            extern_fns,
+            class_files,
+            struct_files,
+            visiting,
+            loaded_files,
+        )?;
         for name in &import.names {
-            if name != &expected {
-                return Err(format!(
-                    "{}: import {{ {name} }} はファイル名に対応する {expected} と一致させてください（例: import {{ {expected} }} from './{}.nx';）",
-                    path.display(),
-                    class_to_kebab_stem(&expected)
-                ));
+            if is_ffi_file(&resolved) {
+                if !extern_fns.contains_key(name) {
+                    return Err(format!(
+                        "{}: import {{ {name} }} は {} に extern 宣言がありません",
+                        path.display(),
+                        resolved.display()
+                    ));
+                }
+            } else {
+                let expected = expected_type_from_path(&resolved)?;
+                if name != &expected {
+                    return Err(format!(
+                        "{}: import {{ {name} }} はファイル名に対応する {expected} と一致させてください（例: import {{ {expected} }} from './{}.nx';）",
+                        path.display(),
+                        class_to_kebab_stem(&expected)
+                    ));
+                }
             }
         }
-        load_file(&resolved, classes, class_files, visiting)?;
     }
 
     visiting.remove(&canonical);
     Ok(())
 }
 
-fn validate_class_name_for_file(path: &Path, class_name: &str) -> Result<(), String> {
+fn validate_struct_fields(path: &Path, st: &StructDecl) -> Result<(), String> {
+    for field in &st.fields {
+        if !is_primitive_type(&field.type_name) {
+            return Err(format!(
+                "{}: struct {} のフィールド `{}` は MVP では double または string のみです（いま: {}）",
+                path.display(),
+                st.name,
+                field.name,
+                field.type_name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_type_name_for_file(path: &Path, type_name: &str) -> Result<(), String> {
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or("不正なパスです")?;
 
     if file_name == ENTRY_FILE {
-        if class_name != ENTRY_CLASS {
+        if type_name != ENTRY_CLASS {
             return Err(format!(
-                "{} のクラス名は {ENTRY_CLASS} にしてください（いま: {class_name}）",
+                "{} のクラス名は {ENTRY_CLASS} にしてください（いま: {type_name}）",
                 path.display()
             ));
         }
@@ -126,16 +234,16 @@ fn validate_class_name_for_file(path: &Path, class_name: &str) -> Result<(), Str
         .and_then(|s| s.to_str())
         .ok_or("不正なファイル名です")?;
     let expected = kebab_stem_to_class(stem);
-    if class_name != expected {
+    if type_name != expected {
         return Err(format!(
-            "{}: クラス名は {expected} にしてください（いま: {class_name}）",
+            "{}: 型名は {expected} にしてください（いま: {type_name}）",
             path.display()
         ));
     }
     Ok(())
 }
 
-fn expected_class_from_path(path: &Path) -> Result<String, String> {
+fn expected_type_from_path(path: &Path) -> Result<String, String> {
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -169,6 +277,7 @@ fn resolve_import_path(from_file: &Path, import_path: &str) -> Result<PathBuf, S
 fn validate_ctor_dependencies(
     classes: &HashMap<String, ClassDecl>,
     class_files: &HashMap<String, PathBuf>,
+    structs: &HashMap<String, StructDecl>,
 ) -> Result<(), String> {
     for (owner, class) in classes {
         let from = class_files
@@ -181,6 +290,15 @@ fn validate_ctor_dependencies(
                     "{from}: ctor の型 `{ty}` は MVP では未対応です（依存注入はクラス型のみ）",
                     ty = param.type_name
                 ));
+            }
+            if structs.contains_key(&param.type_name) {
+                return Err(format!(
+                    "{from}: ctor の型 `{ty}` に struct は使えません（依存注入は class のみ）",
+                    ty = param.type_name
+                ));
+            }
+            if param.type_name == MAP_BUILTIN {
+                continue;
             }
             if classes.contains_key(&param.type_name) {
                 continue;

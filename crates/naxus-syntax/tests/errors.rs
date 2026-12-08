@@ -94,7 +94,7 @@ class App { constructor(private s: SumService) {} run() { return 0; } }
 
     assert_load_err(
         &fx.main_path(),
-        &["sum-service.nx", "クラス名は SumService", "NotSumService"],
+        &["sum-service.nx", "型名は SumService", "NotSumService"],
     );
 }
 
@@ -217,6 +217,81 @@ class App {
 "#,
     );
     assert_check_err(&fx.main_path(), &["Http.get", "未対応"]);
+}
+
+#[test]
+fn parse_struct_method_rejected() {
+    let src = r#"
+struct Point {
+  x: double;
+  dist() { return 0; }
+}
+"#;
+    let (_, msg) = parse_source_file(src).expect_err("expected parse error");
+    assert_err_contains(msg, &["メソッド"]);
+}
+
+#[test]
+fn load_ctor_struct_rejected() {
+    let fx = TempNx::new("ctor-struct");
+    fx.write(
+        "point.nx",
+        r#"
+struct Point {
+  x: double;
+  y: double;
+}
+"#,
+    );
+    fx.write(
+        "main.nx",
+        r#"
+import { Point } from './point.nx';
+class App {
+  constructor(private p: Point) {}
+  run() { return 0; }
+}
+"#,
+    );
+    assert_load_err(&fx.main_path(), &["struct", "ctor"]);
+}
+
+#[test]
+fn check_length_sq_wrong_arg_type() {
+    let fx = TempNx::new("length-sq-arg");
+    fx.write(
+        "point.nx",
+        r#"
+struct Point {
+  x: double;
+  y: double;
+}
+"#,
+    );
+    fx.write(
+        "geometry-service.nx",
+        r#"
+class GeometryService {
+  lengthSq(p: Point) {
+    return p.x;
+  }
+}
+"#,
+    );
+    fx.write(
+        "main.nx",
+        r#"
+import { Point } from './point.nx';
+import { GeometryService } from './geometry-service.nx';
+class App {
+  constructor(private geo: GeometryService) {}
+  run() {
+    return this.geo.lengthSq(1);
+  }
+}
+"#,
+    );
+    assert_check_err(&fx.main_path(), &["型が合いません", "p"]);
 }
 
 #[test]

@@ -1,0 +1,9 @@
+import { MapProbeService } from './map-probe-service.nx';
+
+class App {
+  constructor(private probe: MapProbeService) {}
+
+  run() {
+    return this.probe.probe();
+  }
+}

@@ -1,0 +1,5 @@
+class GeometryService {
+  lengthSq(p: Point) {
+    return p.x * p.x + p.y * p.y;
+  }
+}

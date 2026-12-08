@@ -42,6 +42,22 @@ void naxus_console_log(double x) {
     printf("%g\n", x);
 }
 
+double naxus_string_eq(const NaxusString *a, const NaxusString *b) {
+    if (a == NULL || b == NULL) {
+        return 0.0;
+    }
+  if (a->len != b->len) {
+        return 0.0;
+    }
+    if (a->len == 0) {
+        return 1.0;
+    }
+    if (a->data == NULL || b->data == NULL) {
+        return 0.0;
+    }
+    return memcmp(a->data, b->data, a->len) == 0 ? 1.0 : 0.0;
+}
+
 void naxus_console_log_many(int n, double *xs) {
     for (int i = 0; i < n; i++) {
         if (i > 0) {

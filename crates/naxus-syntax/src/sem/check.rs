@@ -5,22 +5,30 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{Block, ClassDecl, Expr, MethodDecl, Stmt};
 use crate::di::ResolvedDi;
 use crate::diagnostic::Diagnostic;
+use crate::sem::builtin::MAP_BUILTIN;
+use crate::sem::ownership::{check_expr_uses_locals, check_return_ownership, OwnershipCtx};
 use crate::sem::types::{
-    infer_expr, infer_method_return, is_primitive_type, MethodTypes, ValType,
+    infer_expr, infer_method_return, is_primitive_type, method_param_types, MethodTypes, ValType,
 };
 
 const ALLOWED_BINOPS: &[&str] = &["+", "-", "*", "/", "<", ">", "<=", ">=", "==", "!="];
 
 pub fn check(di: &ResolvedDi) -> Result<(), Diagnostic> {
     for class in di.classes.values() {
+        if class.name == MAP_BUILTIN {
+            continue;
+        }
         for method in &class.methods {
             let where_at = format!("class {}.{}()", class.name, method.name);
+            let param_types = method_param_types(di, method)?;
             let mut ctx = MethodCheck {
                 class,
                 di,
                 params: method_param_set(method),
+                param_types,
                 locals: HashSet::new(),
                 local_types: HashMap::new(),
+                moved_locals: HashSet::new(),
             };
             check_block(&mut ctx, &method.body, &where_at)?;
             infer_method_return(di, class, method)?;
@@ -33,15 +41,30 @@ struct MethodCheck<'a> {
     class: &'a ClassDecl,
     di: &'a ResolvedDi,
     params: HashSet<String>,
+    param_types: HashMap<String, ValType>,
     locals: HashSet<String>,
     local_types: HashMap<String, ValType>,
+    moved_locals: HashSet<String>,
+}
+
+impl<'a> MethodCheck<'a> {
+    fn ownership_ctx(&self) -> OwnershipCtx<'_> {
+        OwnershipCtx {
+            class: self.class,
+            di: self.di,
+            params: &self.params,
+            locals: &self.locals,
+            local_types: &self.local_types,
+            param_types: &self.param_types,
+        }
+    }
 }
 
 fn method_param_set(method: &MethodDecl) -> HashSet<String> {
     let mut s = HashSet::new();
     s.insert("this".to_string());
     for p in &method.params {
-        s.insert(p.clone());
+        s.insert(p.name.clone());
     }
     s
 }
@@ -67,12 +90,7 @@ impl MethodCheck<'_> {
         MethodTypes {
             class: self.class,
             di: self.di,
-            params: self
-                .params
-                .iter()
-                .filter(|k| *k != "this")
-                .map(|k| (k.clone(), ValType::Double))
-                .collect(),
+            params: self.param_types.clone(),
             locals: self.local_types.clone(),
         }
     }
@@ -87,6 +105,15 @@ fn check_stmt(ctx: &mut MethodCheck<'_>, stmt: &Stmt, where_at: &str) -> Result<
             if ctx.params.contains(name) || ctx.locals.contains(name) {
                 return Err(err(where_at, format!("変数 {name} はすでに宣言されています")));
             }
+            if let Some(init) = init {
+                check_expr_uses_locals(
+                    &ctx.ownership_ctx(),
+                    init,
+                    where_at,
+                    &ctx.moved_locals,
+                )?;
+                check_expr(ctx, init, where_at)?;
+            }
             let ty = if let Some(init) = init {
                 infer_expr(&ctx.types_ctx(), init, where_at)?
             } else {
@@ -94,8 +121,35 @@ fn check_stmt(ctx: &mut MethodCheck<'_>, stmt: &Stmt, where_at: &str) -> Result<
             };
             ctx.locals.insert(name.clone());
             ctx.local_types.insert(name.clone(), ty);
+            ctx.moved_locals.remove(name);
         }
-        Stmt::Return(expr) | Stmt::Expr(expr) => {
+        Stmt::Return(expr) => {
+            check_expr_uses_locals(
+                &ctx.ownership_ctx(),
+                expr,
+                where_at,
+                &ctx.moved_locals,
+            )?;
+            {
+                let oc = OwnershipCtx {
+                    class: ctx.class,
+                    di: ctx.di,
+                    params: &ctx.params,
+                    locals: &ctx.locals,
+                    local_types: &ctx.local_types,
+                    param_types: &ctx.param_types,
+                };
+                check_return_ownership(&oc, expr, where_at, &mut ctx.moved_locals)?;
+            }
+            check_expr(ctx, expr, where_at)?;
+        }
+        Stmt::Expr(expr) => {
+            check_expr_uses_locals(
+                &ctx.ownership_ctx(),
+                expr,
+                where_at,
+                &ctx.moved_locals,
+            )?;
             check_expr(ctx, expr, where_at)?;
         }
         Stmt::If {
@@ -146,6 +200,10 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
     {
         if let Expr::Variable { name, .. } = receiver.as_ref() {
             if name == "console" || name == "Http" || name == "Kv" {
+                infer_expr(&ctx.types_ctx(), expr, where_at)?;
+                return Ok(());
+            }
+            if matches!(ctx.local_types.get(name), Some(ValType::MapInstance { .. })) {
                 infer_expr(&ctx.types_ctx(), expr, where_at)?;
                 return Ok(());
             }
@@ -200,12 +258,6 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
             ));
         }
     }
-    if let Expr::Call { callee, .. } = expr {
-        return Err(err(
-            where_at,
-            format!("トップレベル関数の呼び出し {callee}(...) は未対応です"),
-        ));
-    }
     if let Expr::Assign { name, value } = expr {
         if name == "this" {
             return Err(err(where_at, "this への代入はできません"));
@@ -226,9 +278,18 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
                 format!("変数 {name} への代入の型が一致しません"),
             ));
         }
+        ctx.moved_locals.remove(name);
         return Ok(());
     }
-  if let Expr::Variable { name, span } = expr {
+    if let Expr::Variable { name, span } = expr {
+        if ctx.moved_locals.contains(name) {
+            return Err(span_diag(
+                span,
+                format!(
+                    "変数 `{name}` は所有権が移動済みのため参照できません（`return` で非コピー型を返した後など）"
+                ),
+            ));
+        }
         if !ctx.params.contains(name) && !ctx.locals.contains(name) {
             return Err(span_diag(
                 span,

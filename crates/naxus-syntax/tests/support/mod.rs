@@ -67,3 +67,10 @@ pub fn assert_check_err(main: &Path, needles: &[&str]) -> String {
     assert_err_contains(&msg, needles);
     msg
 }
+
+pub fn assert_check_ok(main: &Path) {
+    use naxus_syntax::{check, load_program, resolve};
+    let program = load_program(main).expect("load should succeed for check test");
+    let di = resolve(&program).expect("resolve should succeed for check test");
+    check(&di).expect("expected check to pass");
+}
