@@ -66,6 +66,8 @@ pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
     }
     if program_uses_builtin_map(&program, &classes) {
         classes.insert(MAP_BUILTIN.to_string(), synthetic_map_class());
+    }
+    if program_uses_builtin_map(&program, &classes) || program_uses_string_eq(&program, &classes) {
         inject_runtime_externs(&mut extern_fns);
     }
 
@@ -283,6 +285,108 @@ fn expr_uses_map(expr: &Expr) -> bool {
         Expr::Assign { value, .. } => expr_uses_map(value),
         Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_map(e)),
         Expr::Variable { .. } | Expr::This | Expr::Number(_) | Expr::String(_) => false,
+    }
+}
+
+fn program_uses_string_eq(
+    program: &crate::ast::Program,
+    classes: &HashMap<String, ClassDecl>,
+) -> bool {
+    for item in &program.items {
+        if let crate::ast::TopLevel::Class(c) = item {
+            if class_uses_string_eq(c) {
+                return true;
+            }
+        }
+    }
+    for class in classes.values() {
+        if class.name != ENTRY_CLASS && class_uses_string_eq(class) {
+            return true;
+        }
+    }
+    false
+}
+
+fn class_uses_string_eq(class: &ClassDecl) -> bool {
+    for m in &class.methods {
+        if block_uses_string_eq(&m.body) {
+            return true;
+        }
+    }
+    false
+}
+
+fn block_uses_string_eq(block: &crate::ast::Block) -> bool {
+    for stmt in &block.stmts {
+        if stmt_uses_string_eq(stmt) {
+            return true;
+        }
+    }
+    false
+}
+
+fn stmt_uses_string_eq(stmt: &crate::ast::Stmt) -> bool {
+    match stmt {
+        crate::ast::Stmt::Let { init, .. } => init.as_ref().is_some_and(expr_uses_string_eq),
+        crate::ast::Stmt::Return(e) | crate::ast::Stmt::Expr(e) => expr_uses_string_eq(e),
+        crate::ast::Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            expr_uses_string_eq(cond)
+                || block_uses_string_eq(then_branch)
+                || else_branch.as_ref().is_some_and(|b| block_uses_string_eq(b))
+        }
+        crate::ast::Stmt::For { init, cond, step, body } => {
+            init.as_ref()
+                .is_some_and(|s| stmt_uses_string_eq(s.as_ref()))
+                || cond.as_ref().is_some_and(expr_uses_string_eq)
+                || step.as_ref().is_some_and(expr_uses_string_eq)
+                || block_uses_string_eq(body)
+        }
+        crate::ast::Stmt::Block(b) => block_uses_string_eq(b),
+    }
+}
+
+fn expr_uses_string_eq(expr: &crate::ast::Expr) -> bool {
+    match expr {
+        crate::ast::Expr::Call { callee, args } => {
+            callee == "naxus_string_eq" || args.iter().any(expr_uses_string_eq)
+        }
+        crate::ast::Expr::MethodCall { receiver, args, .. } => {
+            expr_uses_string_eq(receiver) || args.iter().any(expr_uses_string_eq)
+        }
+        crate::ast::Expr::Binary { left, right, .. } => {
+            expr_uses_string_eq(left) || expr_uses_string_eq(right)
+        }
+        crate::ast::Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_uses_string_eq(cond) || expr_uses_string_eq(then_expr) || expr_uses_string_eq(else_expr)
+        }
+        crate::ast::Expr::Field { object, .. } => expr_uses_string_eq(object),
+        crate::ast::Expr::Assign { value, .. } => expr_uses_string_eq(value),
+        crate::ast::Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_string_eq(e)),
+        crate::ast::Expr::New {
+            entries,
+            struct_fields,
+            ..
+        } => {
+            entries.iter().any(|(a, b)| expr_uses_string_eq(a) || expr_uses_string_eq(b))
+                || struct_fields
+                    .iter()
+                    .any(|(_, e)| expr_uses_string_eq(e))
+        }
+        crate::ast::Expr::AnonStructLit { fields } => {
+            fields.iter().any(|(_, e)| expr_uses_string_eq(e))
+        }
+        crate::ast::Expr::Variable { .. }
+        | crate::ast::Expr::This
+        | crate::ast::Expr::Number(_)
+        | crate::ast::Expr::String(_) => false,
     }
 }
 

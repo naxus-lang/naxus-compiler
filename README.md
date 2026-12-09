@@ -78,7 +78,7 @@ cargo test -p naxus-syntax --test errors   # 診断メッセージの回帰（te
 - **コンパイル時 DI**: `App` からコンストラクタ型をたどった閉包だけを new し、循環はコンパイルエラー。ランタイム DI コンテナはなし。
 - **DI の配置（既定）**: 1 回の **`malloc` アリーナ**に載せ、`App.run()` 後に `free`。`mise run graph` でグラフとバイト見積もり・スタック候補を表示。候補のときだけ `compile --di-stack` で従来のスタック `alloca` も可。
 - **`console.log(x, …)`** — TypeScript と同様の **組み込み**（`import` 不要）。引数は **1 個以上の `double`**。実体は [`runtime/naxus_rt.c`](runtime/naxus_rt.c)。**実行は `mise run aot`**（`lli` だけではランタイム未リンク）。
-- **`Http.serve(port, this.<field>)`** — 組み込み。レシーバクラスの **`handle()`**（戻り `string`）が **GET `/`** の本文。実体は [`runtime/naxus_http.c`](runtime/naxus_http.c) + `naxus_rt.c` リンク。スモーク: **`mise run aot-http`**（[`examples/http/`](examples/http/)）。
+- **`Http.serve(port, this.<field>)`** — 組み込み。Controller の **`handle(req: HttpRequest)`** → **`HttpResponse`**（`status` + `body`）。実体は [`runtime/naxus_http.c`](runtime/naxus_http.c) + `naxus_rt.c` リンク。スモーク: **`mise run aot-http`**（[`examples/http/`](examples/http/)）。
 - **`Kv.set(k, v)` / `Kv.get(k)` / `Kv.del(k)`** — 組み込みのプロセス内 **string → string** KV（のち std `Map` へ移行予定）。`get` は無いキーで空文字。実体は [`runtime/naxus_kv.c`](runtime/naxus_kv.c) + `naxus_rt.c`。スモーク: **`mise run aot-kv`**（[`examples/kv/`](examples/kv/)）。
 - **組み込み `Map`**（`import` 不要）— `new Map<string, Point> { ("k", { x: 1.0, y: 2.0 }) }` など（TS 風）。メソッドは `setString` / `getString` / `setPoint` / `getPointInto`。実体は [`runtime/naxus_map.c`](runtime/naxus_map.c)。スモーク: **`mise run aot-map`**（exit **225**）。設計は [adr 0012](https://github.com/naxus-lang/naxus-docs/blob/main/adr/compiler/0012-std-map-ownership-and-struct-refs.md)。
 

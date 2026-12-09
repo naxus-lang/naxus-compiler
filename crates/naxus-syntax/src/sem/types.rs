@@ -14,6 +14,8 @@ pub const PRIMITIVE_NATIVE: &str = "native";
 
 pub const HTTP_SERVE_METHOD: &str = "serve";
 pub const HTTP_HANDLE_METHOD: &str = "handle";
+pub const HTTP_REQUEST_STRUCT: &str = "HttpRequest";
+pub const HTTP_RESPONSE_STRUCT: &str = "HttpResponse";
 
 const KV_BUILTIN: &str = "Kv";
 
@@ -140,9 +142,9 @@ pub fn infer_method_return(
             "{where_at}: return がないか、return の型を決定できません"
         ))
     })?;
-    if matches!(ty, ValType::Struct(_)) {
+    if matches!(&ty, ValType::Struct(name) if name != HTTP_RESPONSE_STRUCT) {
         return Err(Diagnostic::new(format!(
-            "{where_at}: メソッドの戻りに struct は使えません（MVP）"
+            "{where_at}: メソッドの戻りに struct は使えません（MVP: `HttpResponse` のみ `handle()` で可）"
         )));
     }
     if matches!(ty, ValType::MapInstance { .. }) {
@@ -300,10 +302,13 @@ pub(crate) fn infer_expr(
         Expr::Binary { op, left, right } => {
             let lt = infer_expr(ctx, left, where_at)?;
             let rt = infer_expr(ctx, right, where_at)?;
+            if matches!(op.as_str(), "==" | "!=") && lt == ValType::String && rt == ValType::String {
+                return Ok(ValType::Double);
+            }
             if lt != ValType::Double || rt != ValType::Double {
                 return Err(err(
                     where_at,
-                    format!("演算子 {op} は数値どうしでのみ使えます（MVP）"),
+                    format!("演算子 {op} は数値どうし（または string の == / !=）でのみ使えます（MVP）"),
                 ));
             }
             Ok(ValType::Double)
@@ -796,16 +801,58 @@ pub(crate) fn check_http_serve(
         return Err(span_diag(span, "Http.serve の第1引数は double（ポート）です"));
     }
     let handler_class = http_handler_class(ctx, &args[1], span, where_at)?;
+    let class = ctx
+        .di
+        .classes
+        .get(&handler_class)
+        .ok_or_else(|| err(where_at, format!("クラスが見つかりません: {handler_class}")))?;
+    let handle = class
+        .methods
+        .iter()
+        .find(|m| m.name == HTTP_HANDLE_METHOD)
+        .ok_or_else(|| {
+            span_diag(
+                span,
+                format!("class {handler_class} に `handle(req: HttpRequest)` が必要です"),
+            )
+        })?;
+    if handle.params.len() != 1 {
+        return Err(span_diag(
+            span,
+            format!(
+                "{handler_class}.handle は仮引数 1 個（`req: HttpRequest`）である必要があります"
+            ),
+        ));
+    }
+    let pty = resolve_method_param_type(ctx.di, &handle.params[0].type_name)?;
+    if pty != ValType::Struct(HTTP_REQUEST_STRUCT.to_string()) {
+        return Err(span_diag(
+            span,
+            format!(
+                "{handler_class}.handle の仮引数は `{HTTP_REQUEST_STRUCT}` 型です（いま: `{}`）",
+                handle.params[0].type_name
+            ),
+        ));
+    }
+    if !ctx.di.structs.contains_key(HTTP_REQUEST_STRUCT) {
+        return Err(span_diag(
+            span,
+            format!("struct `{HTTP_REQUEST_STRUCT}` がプログラムにありません（http-types などを import してください）"),
+        ));
+    }
+    if !ctx.di.structs.contains_key(HTTP_RESPONSE_STRUCT) {
+        return Err(span_diag(
+            span,
+            format!("struct `{HTTP_RESPONSE_STRUCT}` がプログラムにありません"),
+        ));
+    }
     match method_return_type(ctx.di, &handler_class, HTTP_HANDLE_METHOD) {
-        Ok(ValType::String) => Ok(()),
+        Ok(ValType::Struct(name)) if name == HTTP_RESPONSE_STRUCT => Ok(()),
         Ok(_) => Err(span_diag(
             span,
-            format!("{handler_class}.handle() の戻りは string である必要があります"),
+            format!("{handler_class}.handle() の戻りは `{HTTP_RESPONSE_STRUCT}` である必要があります"),
         )),
-        Err(_) => Err(span_diag(
-            span,
-            format!("class {handler_class} に string を返す handle() が必要です"),
-        )),
+        Err(e) => Err(e),
     }
 }
 

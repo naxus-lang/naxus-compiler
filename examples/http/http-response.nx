@@ -1,0 +1,4 @@
+struct HttpResponse {
+  status: double;
+  body: string;
+}

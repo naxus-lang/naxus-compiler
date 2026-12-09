@@ -11,24 +11,60 @@ typedef struct NaxusString {
     unsigned long len;
 } NaxusString;
 
-typedef const NaxusString *(*NaxusHttpHandleFn)(void *inst);
+typedef struct {
+    const NaxusString *method;
+    const NaxusString *path;
+} NaxusHttpRequest;
 
-static int is_get_root(const char *buf, size_t n) {
-    const char *prefix = "GET ";
-    size_t plen = 4;
-    if (n < plen) {
+typedef struct {
+    double status;
+    const NaxusString *body;
+} NaxusHttpResponse;
+
+typedef const NaxusHttpResponse *(*NaxusHttpHandleFn)(void *inst, const NaxusHttpRequest *req);
+
+static int parse_request_line(
+    const char *buf,
+    size_t n,
+    char *method_buf,
+    size_t method_cap,
+    char *path_buf,
+    size_t path_cap) {
+    const char *line_end = buf;
+    while ((size_t)(line_end - buf) < n && *line_end != '\r' && *line_end != '\n') {
+        line_end++;
+    }
+    size_t line_len = (size_t)(line_end - buf);
+    if (line_len == 0) {
         return 0;
     }
-    if (memcmp(buf, prefix, plen) != 0) {
+
+    size_t i = 0;
+    while (i < line_len && buf[i] != ' ') {
+        if (i + 1 >= method_cap) {
+            return 0;
+        }
+        method_buf[i] = buf[i];
+        i++;
+    }
+    method_buf[i] = '\0';
+    if (i >= line_len || buf[i] != ' ') {
         return 0;
     }
-    const char *path_start = buf + plen;
-    const char *path_end = path_start;
-    while ((size_t)(path_end - buf) < n && *path_end != ' ' && *path_end != '\r' && *path_end != '\n') {
-        path_end++;
+    i++;
+
+    size_t p = 0;
+    while (i < line_len && buf[i] != ' ' && buf[i] != '\r' && buf[i] != '\n') {
+        if (p + 1 >= path_cap) {
+            return 0;
+        }
+        path_buf[p++] = buf[i++];
     }
-    size_t path_len = (size_t)(path_end - path_start);
-    return path_len == 1 && path_start[0] == '/';
+    path_buf[p] = '\0';
+    if (p == 0) {
+        return 0;
+    }
+    return 1;
 }
 
 static void send_response(int fd, int code, const char *status, const char *body, size_t body_len) {
@@ -92,19 +128,41 @@ double naxus_http_serve(double port, void *inst, NaxusHttpHandleFn handle) {
         }
         buf[n] = '\0';
 
-        if (is_get_root(buf, (size_t)n)) {
-            const NaxusString *body = handle(inst);
-            const char *data = "";
-            size_t len = 0;
-            if (body != NULL && body->data != NULL) {
-                data = body->data;
-                len = body->len;
-            }
-            send_response(cli, 200, "OK", data, len);
-        } else {
-            static const char not_found[] = "Not Found";
-            send_response(cli, 404, "Not Found", not_found, sizeof(not_found) - 1);
+        char method_buf[32];
+        char path_buf[512];
+        if (!parse_request_line(buf, (size_t)n, method_buf, sizeof(method_buf), path_buf, sizeof(path_buf))) {
+            static const char bad[] = "Bad Request";
+            send_response(cli, 400, "Bad Request", bad, sizeof(bad) - 1);
+            close(cli);
+            continue;
         }
+
+        NaxusString method_str = { method_buf, strlen(method_buf) };
+        NaxusString path_str = { path_buf, strlen(path_buf) };
+        NaxusHttpRequest req = { &method_str, &path_str };
+
+        const NaxusHttpResponse *resp = handle(inst, &req);
+        int code = 404;
+        const char *status = "Not Found";
+        const char *body = "";
+        size_t body_len = 0;
+        if (resp != NULL) {
+            code = (int)resp->status;
+            if (code >= 100 && code < 600) {
+                if (code == 200) {
+                    status = "OK";
+                } else if (code == 404) {
+                    status = "Not Found";
+                } else {
+                    status = "OK";
+                }
+            }
+            if (resp->body != NULL && resp->body->data != NULL) {
+                body = resp->body->data;
+                body_len = resp->body->len;
+            }
+        }
+        send_response(cli, code, status, body, body_len);
         close(cli);
     }
     close(srv);

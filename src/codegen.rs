@@ -11,6 +11,7 @@ use naxus_syntax::{
     entry_run_return_type, extern_param_types, extern_return_type, method_param_types,
     method_return_type, ValType,
 };
+use naxus_syntax::HTTP_RESPONSE_STRUCT;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub enum DiStorage {
@@ -56,6 +57,9 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
 
     emit_class_types(&mut out, &di)?;
     emit_struct_types(&mut out, &di)?;
+    if di.structs.contains_key(HTTP_RESPONSE_STRUCT) {
+        out.push_str("@naxus.http.response.scratch = private global %HttpResponse zeroinitializer\n\n");
+    }
     out.push('\n');
     emit_class_methods(&mut out, &di, &mut string_literals)?;
     emit_string_literals(&mut out, &string_literals);
@@ -695,8 +699,20 @@ impl<'a> FnEmit<'a> {
             }
             Stmt::Return(expr) => {
                 let (v, _) = self.emit_expr(expr)?;
-                let ret_llvm = llvm_val_type(&self.return_type);
-                self.emit_line(format!("  ret {ret_llvm} {v}"));
+                if matches!(
+                    &self.return_type,
+                    ValType::Struct(name) if name == HTTP_RESPONSE_STRUCT
+                ) {
+                    self.emit_copy_struct_fields_to_global(
+                        &v,
+                        HTTP_RESPONSE_STRUCT,
+                        "@naxus.http.response.scratch",
+                    )?;
+                    self.emit_line("  ret ptr @naxus.http.response.scratch".to_string());
+                } else {
+                    let ret_llvm = llvm_val_type(&self.return_type);
+                    self.emit_line(format!("  ret {ret_llvm} {v}"));
+                }
                 self.returned = true;
                 Ok(None)
             }
@@ -890,6 +906,50 @@ impl<'a> FnEmit<'a> {
             }
         }
         Ok((loaded, fty))
+    }
+
+    fn emit_copy_struct_fields_to_global(
+        &mut self,
+        src: &str,
+        struct_name: &str,
+        global: &str,
+    ) -> Result<(), String> {
+        let di = self
+            .di
+            .as_ref()
+            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
+        let decl = di
+            .structs
+            .get(struct_name)
+            .ok_or_else(|| format!("struct が見つかりません: {struct_name}"))?;
+        for (i, field_decl) in decl.fields.iter().enumerate() {
+            let src_gep = self.fresh_tmp();
+            self.emit_line(format!(
+                "  {src_gep} = getelementptr {}, ptr {src}, i32 0, i32 {i}",
+                type_name(struct_name)
+            ));
+            let dst_gep = self.fresh_tmp();
+            self.emit_line(format!(
+                "  {dst_gep} = getelementptr {}, ptr {global}, i32 0, i32 {i}",
+                type_name(struct_name)
+            ));
+            match field_decl.type_name.as_str() {
+                "double" => {
+                    let v = self.fresh_tmp();
+                    self.emit_line(format!("  {v} = load double, ptr {src_gep}, align 8"));
+                    self.emit_line(format!("  store double {v}, ptr {dst_gep}, align 8"));
+                }
+                "string" => {
+                    let v = self.fresh_tmp();
+                    self.emit_line(format!("  {v} = load ptr, ptr {src_gep}, align 8"));
+                    let dup = self.fresh_tmp();
+                    self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {v})"));
+                    self.emit_line(format!("  store ptr {dup}, ptr {dst_gep}, align 8"));
+                }
+                other => return Err(format!("コピー未対応のフィールド型です: {other}")),
+            }
+        }
+        Ok(())
     }
 
     fn emit_struct_lit(
@@ -1213,8 +1273,22 @@ impl<'a> FnEmit<'a> {
         left: &Expr,
         right: &Expr,
     ) -> Result<(String, ValType), String> {
-        let (lhs, _) = self.emit_expr(left)?;
-        let (rhs, _) = self.emit_expr(right)?;
+        let (lhs, lt) = self.emit_expr(left)?;
+        let (rhs, rt) = self.emit_expr(right)?;
+        if matches!(op, "==" | "!=") && lt == ValType::String && rt == ValType::String {
+            let eq = self.fresh_tmp();
+            self.emit_line(format!(
+                "  {eq} = call double @naxus_string_eq(ptr {lhs}, ptr {rhs})"
+            ));
+            if op == "==" {
+                return Ok((eq, ValType::Double));
+            }
+            let one = self.fresh_tmp();
+            self.emit_line(format!("  {one} = fadd double 0.0, 1.0"));
+            let tmp = self.fresh_tmp();
+            self.emit_line(format!("  {tmp} = fsub double {one}, {eq}"));
+            return Ok((tmp, ValType::Double));
+        }
         if let Some(pred) = fcmp_predicate(op) {
             let cmp = self.fresh_tmp();
             self.emit_line(format!("  {cmp} = fcmp {pred} double {lhs}, {rhs}"));

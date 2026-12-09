@@ -21,7 +21,8 @@ pub use sem::di;
 pub use sem::layout;
 pub use sem::types::{
     entry_run_return_type, extern_param_types, extern_return_type, method_param_types,
-    method_return_type, ValType,
+    method_return_type, ValType, HTTP_HANDLE_METHOD, HTTP_REQUEST_STRUCT, HTTP_RESPONSE_STRUCT,
+    HTTP_SERVE_METHOD,
 };
 
 pub use ast::Program;

@@ -1,9 +1,16 @@
 import { HelloService } from './hello-service.nx';
+import { HttpRequest } from './http-request.nx';
+import { HttpResponse } from './http-response.nx';
 
 class HelloController {
   constructor(private hello: HelloService) {}
 
-  handle() {
-    return this.hello.message();
+  handle(req: HttpRequest) {
+    let root = naxus_string_eq(req.path, "/");
+    let get = naxus_string_eq(req.method, "GET");
+    if (root * get) {
+      return new HttpResponse { status: 200.0, body: this.hello.message() };
+    }
+    return new HttpResponse { status: 404.0, body: "Not Found" };
   }
 }
