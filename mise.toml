@@ -121,9 +121,11 @@ trap 'kill "${pid}" 2>/dev/null || true' EXIT
 sleep 0.5
 body=$(curl -sf http://127.0.0.1:19080/ || true)
 test "${body}" = "hello"
+health=$(curl -sf http://127.0.0.1:19080/health || true)
+test "${health}" = "ok"
 nf=$(curl -s http://127.0.0.1:19080/nope || true)
 test "${nf}" = "Not Found"
-echo "aot-http: GET / => ${body}, GET /nope => ${nf}"
+echo "aot-http: GET / => ${body}, GET /health => ${health}, GET /nope => ${nf}"
 """
 
 [tasks.nx-bench]

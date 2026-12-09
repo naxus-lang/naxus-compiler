@@ -1,0 +1,9 @@
+import { HttpRequest } from './http-request.nx';
+
+class HttpMatch {
+  matches(req: HttpRequest, method: string, path: string) {
+    let m = naxus_string_eq(req.method, method);
+    let p = naxus_string_eq(req.path, path);
+    return m * p;
+  }
+}

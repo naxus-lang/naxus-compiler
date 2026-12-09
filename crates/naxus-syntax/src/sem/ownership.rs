@@ -186,6 +186,9 @@ fn classify_non_copy_return(
             ))
         }
         Expr::New { .. } => Ok(NonCopyReturn::Fresh),
+        Expr::MethodCall { receiver, .. } if is_di_service_receiver(receiver) => {
+            Ok(NonCopyReturn::Fresh)
+        }
         Expr::Field { object, field } => {
             if matches!(object.as_ref(), Expr::This) {
                 return Ok(NonCopyReturn::Forbidden(format!(
@@ -223,6 +226,14 @@ fn classify_non_copy_return(
             "非コピー型の return はローカル変数・`new …` のみです（MVP）".to_string(),
         )),
     }
+}
+
+/// `this.<注入フィールド>.メソッド()` の戻り（Router → Controller 委譲など）。
+fn is_di_service_receiver(receiver: &Expr) -> bool {
+    matches!(
+        receiver,
+        Expr::Field { object, .. } if matches!(object.as_ref(), Expr::This)
+    )
 }
 
 fn err(where_at: &str, message: impl Into<String>) -> Diagnostic {

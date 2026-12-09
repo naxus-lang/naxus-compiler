@@ -1,10 +1,10 @@
-import { HelloController } from './hello-controller.nx';
+import { AppRouter } from './app-router.nx';
 
 class App {
-  constructor(private controller: HelloController) {}
+  constructor(private router: AppRouter) {}
 
   run() {
-    Http.serve(19080, this.controller);
+    Http.serve(19080, this.router);
     return 0;
   }
 }

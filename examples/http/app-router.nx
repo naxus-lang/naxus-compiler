@@ -1,0 +1,25 @@
+import { HelloController } from './hello-controller.nx';
+import { HealthController } from './health-controller.nx';
+import { HttpMatch } from '../../stdlib/http/http-match.nx';
+import { HttpRequest } from '../../stdlib/http/http-request.nx';
+import { HttpResponse } from '../../stdlib/http/http-response.nx';
+import { HttpResponses } from '../../stdlib/http/http-responses.nx';
+
+class AppRouter {
+  constructor(
+    private hello: HelloController,
+    private health: HealthController,
+    private match: HttpMatch,
+    private responses: HttpResponses
+  ) {}
+
+  handle(req: HttpRequest) {
+    if (this.match.matches(req, "GET", "/")) {
+      return this.hello.getHello();
+    }
+    if (this.match.matches(req, "GET", "/health")) {
+      return this.health.getHealth();
+    }
+    return this.responses.notFound();
+  }
+}
