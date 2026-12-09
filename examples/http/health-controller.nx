@@ -1,7 +1,0 @@
-import { HttpResponse } from '../../stdlib/http/http-response.nx';
-
-class HealthController {
-  getHealth() {
-    return new HttpResponse { status: 200.0, body: "ok" };
-  }
-}

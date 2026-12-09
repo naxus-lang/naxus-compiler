@@ -5,9 +5,16 @@ use std::path::PathBuf;
 
 use crate::ast::SourceSpan;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticSeverity {
+    Error,
+    Warning,
+}
+
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub message: String,
+    pub severity: DiagnosticSeverity,
     pub file: Option<PathBuf>,
     pub line: Option<u32>,
     pub column: Option<u32>,
@@ -17,6 +24,17 @@ impl Diagnostic {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            severity: DiagnosticSeverity::Error,
+            file: None,
+            line: None,
+            column: None,
+        }
+    }
+
+    pub fn warning(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            severity: DiagnosticSeverity::Warning,
             file: None,
             line: None,
             column: None,
@@ -49,6 +67,10 @@ impl fmt::Display for Diagnostic {
         } else if let Some(line) = self.line {
             write!(f, "{line}: ")?;
         }
-        write!(f, "{}", self.message)
+        let prefix = match self.severity {
+            DiagnosticSeverity::Error => "!>",
+            DiagnosticSeverity::Warning => ">?",
+        };
+        write!(f, "{prefix} {}", self.message)
     }
 }

@@ -1,10 +1,18 @@
 import { HelloService } from './hello-service.nx';
+import { Get } from '../../stdlib/http/get.nx';
+import { HttpRequest } from '../../stdlib/http/http-request.nx';
 import { HttpResponse } from '../../stdlib/http/http-response.nx';
 
-class HelloController {
+class HttpController {
   constructor(private hello: HelloService) {}
 
+  @Get("/")
   getHello() {
     return new HttpResponse { status: 200.0, body: this.hello.message() };
+  }
+
+  @Get("/health")
+  getHealth() {
+    return new HttpResponse { status: 200.0, body: "ok" };
   }
 }

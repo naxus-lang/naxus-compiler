@@ -60,8 +60,17 @@ pub struct StructField {
 }
 
 #[derive(Debug, Clone)]
+pub struct Decorator {
+    pub name: String,
+    pub args: Vec<Expr>,
+    /// `@Foo(...)` と書かれた場合 true（`@decorator()` 判定用）。
+    pub paren: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct ClassDecl {
     pub name: String,
+    pub decorators: Vec<Decorator>,
     pub ctor_params: Vec<CtorParam>,
     pub methods: Vec<MethodDecl>,
 }
@@ -75,6 +84,7 @@ pub struct CtorParam {
 #[derive(Debug, Clone)]
 pub struct MethodDecl {
     pub name: String,
+    pub decorators: Vec<Decorator>,
     pub params: Vec<MethodParam>,
     pub body: Block,
 }

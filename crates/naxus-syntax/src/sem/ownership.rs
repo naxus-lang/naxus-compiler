@@ -230,10 +230,11 @@ fn classify_non_copy_return(
 
 /// `this.<注入フィールド>.メソッド()` の戻り（Router → Controller 委譲など）。
 fn is_di_service_receiver(receiver: &Expr) -> bool {
-    matches!(
-        receiver,
-        Expr::Field { object, .. } if matches!(object.as_ref(), Expr::This)
-    )
+    matches!(receiver, Expr::This)
+        || matches!(
+            receiver,
+            Expr::Field { object, .. } if matches!(object.as_ref(), Expr::This)
+        )
 }
 
 fn err(where_at: &str, message: impl Into<String>) -> Diagnostic {

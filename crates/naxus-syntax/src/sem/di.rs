@@ -5,8 +5,10 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{
     Block, ClassDecl, Expr, FunctionAst, MethodParam, Program, Stmt, StructDecl, TopLevel,
 };
+use crate::diagnostic::Diagnostic;
 use crate::naming::class_to_kebab_stem;
 use crate::sem::builtin::{synthetic_map_class, MAP_BUILTIN};
+use crate::sem::decorators::{process_decorators, validate_http_after_resolve, DecoratorArtifacts};
 
 const ENTRY_CLASS: &str = "App";
 const ENTRY_METHOD: &str = "run";
@@ -19,6 +21,9 @@ pub struct ResolvedDi {
     pub providers: Vec<String>,
     pub entry_class: String,
     pub entry_method: String,
+    /// compile-time decorator handler の成果物（HTTP ルートなど）。
+    pub decorator_artifacts: DecoratorArtifacts,
+    pub warnings: Vec<Diagnostic>,
 }
 
 pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
@@ -74,6 +79,22 @@ pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
     let providers = closure_from_entry(ENTRY_CLASS, &classes)?;
     topo_sort_providers(&providers, &classes)?;
 
+    let (decorator_artifacts, warnings) = process_decorators(&classes)?;
+    if !decorator_artifacts.http_routes.is_empty() {
+        inject_runtime_externs(&mut extern_fns);
+    }
+    let di_stub = ResolvedDi {
+        classes: classes.clone(),
+        structs: structs.clone(),
+        extern_fns: extern_fns.clone(),
+        providers: providers.clone(),
+        entry_class: ENTRY_CLASS.to_string(),
+        entry_method: ENTRY_METHOD.to_string(),
+        decorator_artifacts: decorator_artifacts.clone(),
+        warnings: warnings.clone(),
+    };
+    validate_http_after_resolve(&di_stub, &decorator_artifacts)?;
+
     Ok(ResolvedDi {
         classes,
         structs,
@@ -81,6 +102,8 @@ pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
         providers,
         entry_class: ENTRY_CLASS.to_string(),
         entry_method: ENTRY_METHOD.to_string(),
+        decorator_artifacts,
+        warnings,
     })
 }
 

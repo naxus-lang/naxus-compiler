@@ -35,6 +35,7 @@ pub enum Token {
     LBracket,
     RBracket,
     Dot,
+    At,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -133,6 +134,10 @@ impl<'a> Lexer<'a> {
                 '.' => {
                     self.bump();
                     Token::Dot
+                }
+                '@' => {
+                    self.bump();
+                    Token::At
                 }
                 '\'' | '"' => self.lex_string(ch)?,
                 '0'..='9' => {

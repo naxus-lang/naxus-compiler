@@ -48,7 +48,7 @@ impl Parser {
         while self.check(&Token::Import) {
             imports.push(self.parse_import()?);
         }
-        let decl = if self.check(&Token::Class) {
+        let decl = if self.check(&Token::Class) || self.check(&Token::At) {
             FileDecl::Class(self.parse_class_decl()?)
         } else if self.check(&Token::Struct) {
             FileDecl::Struct(self.parse_struct_decl()?)
@@ -113,6 +113,7 @@ impl Parser {
     }
 
     fn parse_class_decl(&mut self) -> Result<ClassDecl, ParseError> {
+        let decorators = self.parse_decorators()?;
         self.expect(&Token::Class, "class")?;
         let name = self.expect_ident("クラス名")?;
         let mut ctor_params = Vec::new();
@@ -131,9 +132,37 @@ impl Parser {
         self.expect(&Token::RBrace, "}")?;
         Ok(ClassDecl {
             name,
+            decorators,
             ctor_params,
             methods,
         })
+    }
+
+    fn parse_decorators(&mut self) -> Result<Vec<crate::ast::Decorator>, ParseError> {
+        let mut decorators = Vec::new();
+        while self.check(&Token::At) {
+            self.advance();
+            let name = self.expect_ident("デコレータ名")?;
+            let (args, paren) = if self.check(&Token::LParen) {
+                self.advance();
+                let mut args = Vec::new();
+                if !self.check(&Token::RParen) {
+                    loop {
+                        args.push(self.parse_expr()?);
+                        if !self.check(&Token::Comma) {
+                            break;
+                        }
+                        self.advance();
+                    }
+                }
+                self.expect(&Token::RParen, ")")?;
+                (args, true)
+            } else {
+                (Vec::new(), false)
+            };
+            decorators.push(crate::ast::Decorator { name, args, paren });
+        }
+        Ok(decorators)
     }
 
     fn parse_constructor(&mut self) -> Result<Vec<CtorParam>, ParseError> {
@@ -162,12 +191,18 @@ impl Parser {
     }
 
     fn parse_method(&mut self) -> Result<MethodDecl, ParseError> {
+        let decorators = self.parse_decorators()?;
         let name = self.expect_ident("メソッド名")?;
         self.expect(&Token::LParen, "(")?;
         let params = self.parse_param_list()?;
         self.expect(&Token::RParen, ")")?;
         let body = self.parse_block()?;
-        Ok(MethodDecl { name, params, body })
+        Ok(MethodDecl {
+            name,
+            decorators,
+            params,
+            body,
+        })
     }
 
     fn parse_extern_block(&mut self) -> Result<Vec<FunctionAst>, ParseError> {
@@ -635,6 +670,7 @@ impl Parser {
                         | (Token::Question, Token::Question)
                         | (Token::Colon, Token::Colon)
                         | (Token::Dot, Token::Dot)
+                        | (Token::At, Token::At)
                 ),
         }
     }
@@ -744,5 +780,43 @@ class App {
             FileDecl::Class(c) => c.name,
             _ => panic!("expected class"),
         }, "App");
+    }
+
+    #[test]
+    fn parse_method_decorator_get() {
+        let src = r#"class C {
+  constructor() {}
+  @Get("/")
+  m() {
+    return 0;
+  }
+}"#;
+        let file = parse_source_file(src).expect("parse");
+        let methods = match file.decl {
+            FileDecl::Class(c) => c.methods,
+            _ => panic!("expected class"),
+        };
+        assert_eq!(methods.len(), 1);
+        assert_eq!(methods[0].name, "m");
+        assert_eq!(methods[0].decorators.len(), 1);
+        assert_eq!(methods[0].decorators[0].name, "Get");
+        assert!(methods[0].decorators[0].paren);
+    }
+
+    #[test]
+    fn parse_meta_decorator_on_class() {
+        let src = r#"@decorator()
+class Get {
+  constructor(path: string) {
+  }
+}"#;
+        let file = parse_source_file(src).expect("parse");
+        let class = match file.decl {
+            FileDecl::Class(c) => c,
+            _ => panic!("expected class"),
+        };
+        assert_eq!(class.decorators.len(), 1);
+        assert!(class.decorators[0].paren);
+        assert_eq!(class.decorators[0].name, "decorator");
     }
 }

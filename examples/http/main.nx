@@ -1,10 +1,10 @@
-import { AppRouter } from './app-router.nx';
+import { HttpController } from './http-controller.nx';
 
 class App {
-  constructor(private router: AppRouter) {}
+  constructor(private http: HttpController) {}
 
   run() {
-    Http.serve(19080, this.router);
+    Http.serve(19080, this.http);
     return 0;
   }
 }

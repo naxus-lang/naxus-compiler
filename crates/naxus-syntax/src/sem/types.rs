@@ -425,6 +425,7 @@ pub(crate) fn infer_expr(
                 return Err(err(where_at, format!("未定義の変数です: {name}")));
             }
             let (field_name, recv_class) = match receiver.as_ref() {
+                Expr::This => (String::new(), ctx.class.name.clone()),
                 Expr::Field { object, field } => {
                     if !matches!(object.as_ref(), Expr::This) {
                         return Err(err(
@@ -445,7 +446,7 @@ pub(crate) fn infer_expr(
                 _ => {
                     return Err(err(
                         where_at,
-                        "メソッド呼び出しのレシーバが不正です（this.フィールド.method() を想定）",
+                        "メソッド呼び出しのレシーバが不正です（this または this.フィールド.method() を想定）",
                     ));
                 }
             };
@@ -459,18 +460,21 @@ pub(crate) fn infer_expr(
                 .iter()
                 .find(|m| m.name == *method)
                 .ok_or_else(|| {
+                    let at = if field_name.is_empty() {
+                        format!("this.{method}")
+                    } else {
+                        format!("this.{field_name}.{method}")
+                    };
                     span_diag(
                         span,
-                        format!(
-                            "class {recv_class} にメソッド {method} がありません（this.{field_name}.{method}）"
-                        ),
+                        format!("class {recv_class} にメソッド {method} がありません（{at}）"),
                     )
                 })?;
             if args.len() != m.params.len() {
                 return Err(span_diag(
                     span,
                     format!(
-                        "引数の個数が合いません: {method} は {} 個（いま: {}）",
+                        "引数の個数が合いません: {recv_class}.{method} は {} 個（いま: {}）",
                         m.params.len(),
                         args.len()
                     ),
@@ -806,16 +810,50 @@ pub(crate) fn check_http_serve(
         .classes
         .get(&handler_class)
         .ok_or_else(|| err(where_at, format!("クラスが見つかりません: {handler_class}")))?;
+    let routes = ctx.di.decorator_artifacts.http_routes.get(&handler_class);
     let handle = class
         .methods
         .iter()
-        .find(|m| m.name == HTTP_HANDLE_METHOD)
-        .ok_or_else(|| {
-            span_diag(
-                span,
-                format!("class {handler_class} に `handle(req: HttpRequest)` が必要です"),
-            )
-        })?;
+        .find(|m| m.name == HTTP_HANDLE_METHOD);
+    if handle.is_none() && routes.is_none_or(|r| r.is_empty()) {
+        return Err(span_diag(
+            span,
+            format!(
+                "class {handler_class} に `handle(req: HttpRequest)` か `@Get` デコレータが必要です"
+            ),
+        ));
+    }
+    if let Some(routes) = routes {
+        if !routes.is_empty() {
+            if handle.is_some() {
+                return Err(span_diag(
+                    span,
+                    format!("class {handler_class}: `handle()` と `@Get` は同時に使えません"),
+                ));
+            }
+            if !ctx.di.structs.contains_key(HTTP_REQUEST_STRUCT) {
+                return Err(span_diag(
+                    span,
+                    format!(
+                        "struct `{HTTP_REQUEST_STRUCT}` がプログラムにありません（http-types などを import してください）"
+                    ),
+                ));
+            }
+            if !ctx.di.structs.contains_key(HTTP_RESPONSE_STRUCT) {
+                return Err(span_diag(
+                    span,
+                    format!("struct `{HTTP_RESPONSE_STRUCT}` がプログラムにありません"),
+                ));
+            }
+            return Ok(());
+        }
+    }
+    let handle = handle.ok_or_else(|| {
+        span_diag(
+            span,
+            format!("class {handler_class} に `handle(req: HttpRequest)` が必要です"),
+        )
+    })?;
     if handle.params.len() != 1 {
         return Err(span_diag(
             span,

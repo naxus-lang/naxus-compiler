@@ -28,6 +28,11 @@ fn compile_to_ll(input: &Path, output: &Path, storage: DiStorage) -> Result<(), 
         eprintln!("!> {e}");
         e
     })?;
+    for w in &di.warnings {
+        if w.severity == naxus_syntax::DiagnosticSeverity::Warning {
+            eprintln!("{w}");
+        }
+    }
 
     check(&di).map_err(|d| {
         eprintln!("!> {d}");
