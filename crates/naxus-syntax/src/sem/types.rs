@@ -585,7 +585,11 @@ pub(crate) fn infer_expr(
             }
             if let Expr::Field { object, field } = receiver.as_ref() {
                 if let Expr::Variable { name, .. } = object.as_ref() {
-                    if let Some(ValType::Struct(struct_name)) = ctx.locals.get(name) {
+                    let struct_ty = ctx
+                        .locals
+                        .get(name)
+                        .or_else(|| ctx.params.get(name));
+                    if let Some(ValType::Struct(struct_name)) = struct_ty {
                         let fty =
                             struct_field_val_type(ctx.di, struct_name, field).map_err(|d| err(where_at, d.message))?;
                         if let Some(elem) = list_element_type_name(&fty) {

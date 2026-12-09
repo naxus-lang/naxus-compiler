@@ -15,8 +15,13 @@ typedef struct NaxusString {
 typedef struct {
     const NaxusString *method;
     const NaxusString *path;
+    const NaxusString *query;
     const NaxusString *body;
+    void *headers;
 } NaxusHttpRequest;
+
+extern void *naxus_map_new(void);
+extern double naxus_map_set_string(void *inst, const NaxusString *key, const NaxusString *val);
 
 typedef struct {
     double status;
@@ -67,6 +72,87 @@ static int parse_request_line(
         return 0;
     }
     return 1;
+}
+
+static void split_path_query(char *path_buf, char *query_buf, size_t query_cap) {
+    if (query_cap > 0) {
+        query_buf[0] = '\0';
+    }
+    char *q = strchr(path_buf, '?');
+    if (q == NULL) {
+        return;
+    }
+    if (query_cap > 1) {
+        snprintf(query_buf, query_cap, "%s", q + 1);
+    }
+    *q = '\0';
+}
+
+static void header_name_lower(char *dst, size_t cap, const char *src, size_t src_len) {
+    size_t n = src_len;
+    if (n >= cap) {
+        n = cap - 1;
+    }
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c >= 'A' && c <= 'Z') {
+            dst[i] = (char)(c - 'A' + 'a');
+        } else {
+            dst[i] = (char)c;
+        }
+    }
+    dst[n] = '\0';
+}
+
+static void fill_headers_from_block(void *map, const char *hdr, size_t hdr_len) {
+    if (map == NULL || hdr == NULL || hdr_len == 0) {
+        return;
+    }
+    const char *p = hdr;
+    const char *end = hdr + hdr_len;
+    while (p < end && (*p == '\r' || *p == '\n')) {
+        p++;
+    }
+    const char *line = p;
+    while (line < end) {
+        const char *eol = line;
+        while (eol < end && *eol != '\n') {
+            eol++;
+        }
+        size_t line_len = (size_t)(eol - line);
+        if (line_len > 0 && line[line_len - 1] == '\r') {
+            line_len--;
+        }
+        if (line_len == 0) {
+            break;
+        }
+        const char *colon = memchr(line, ':', line_len);
+        if (colon != NULL && colon > line) {
+            size_t key_len = (size_t)(colon - line);
+            const char *val = colon + 1;
+            size_t val_len = line_len - key_len - 1;
+            while (val_len > 0 && (*val == ' ' || *val == '\t')) {
+                val++;
+                val_len--;
+            }
+            char key_buf[256];
+            header_name_lower(key_buf, sizeof(key_buf), line, key_len);
+            NaxusString key = { key_buf, strlen(key_buf) };
+            NaxusString valstr = { "", 0 };
+            char val_buf[1024];
+            if (val_len >= sizeof(val_buf)) {
+                val_len = sizeof(val_buf) - 1;
+            }
+            if (val_len > 0) {
+                memcpy(val_buf, val, val_len);
+                val_buf[val_len] = '\0';
+                valstr.data = val_buf;
+                valstr.len = val_len;
+            }
+            naxus_map_set_string(map, &key, &valstr);
+        }
+        line = eol + 1;
+    }
 }
 
 static const char *header_body_sep(const char *buf, size_t n) {
@@ -208,6 +294,7 @@ double naxus_http_serve(double port, void *inst, NaxusHttpHandleFn handle) {
 
         char method_buf[32];
         char path_buf[512];
+        char query_buf[512];
         if (!parse_request_line(buf, (size_t)n, method_buf, sizeof(method_buf), path_buf, sizeof(path_buf))) {
             static const char bad[] = "Bad Request";
             send_response(cli, 400, "Bad Request", bad, sizeof(bad) - 1);
@@ -215,15 +302,24 @@ double naxus_http_serve(double port, void *inst, NaxusHttpHandleFn handle) {
             continue;
         }
 
+        split_path_query(path_buf, query_buf, sizeof(query_buf));
         NaxusString method_str = { method_buf, strlen(method_buf) };
         NaxusString path_str = { path_buf, strlen(path_buf) };
+        NaxusString query_str = { query_buf, strlen(query_buf) };
         static char body_buf[4096];
         static NaxusString body_str = { "", 0 };
         body_str.data = "";
         body_str.len = 0;
+        void *headers_map = naxus_map_new();
         const char *sep = header_body_sep(buf, (size_t)n);
         if (sep != NULL) {
             size_t hdr_len = (size_t)(sep - buf);
+            const char *hdr_start = buf;
+            const char *first_nl = memchr(buf, '\n', hdr_len);
+            if (first_nl != NULL && (size_t)(first_nl - buf) < hdr_len) {
+                hdr_start = first_nl + 1;
+                fill_headers_from_block(headers_map, hdr_start, (size_t)(sep - hdr_start));
+            }
             size_t want = (size_t)(buf + n - sep);
             size_t content_len = 0;
             if (parse_content_length(buf, hdr_len, &content_len) && content_len < want) {
@@ -239,7 +335,13 @@ double naxus_http_serve(double port, void *inst, NaxusHttpHandleFn handle) {
                 body_str.len = want;
             }
         }
-        NaxusHttpRequest req = { &method_str, &path_str, &body_str };
+        NaxusHttpRequest req = {
+            &method_str,
+            &path_str,
+            &query_str,
+            &body_str,
+            headers_map,
+        };
 
         const NaxusHttpResponse *resp = handle(inst, &req);
         int code = 404;

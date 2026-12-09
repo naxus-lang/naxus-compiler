@@ -24,6 +24,8 @@ pub struct HttpRoute {
     pub delegate_field: Option<String>,
     /// パス末尾の `/:name`（`GET` の `int` 仮引数と対応）。
     pub path_param: Option<String>,
+    /// 合成 `handle` が `req` をハンドラに渡す（`POST` / `GET(req: HttpRequest)`）。
+    pub handler_passes_req: bool,
 }
 
 pub fn validate_controller_args(dec: &Decorator) -> Result<(), String> {
@@ -133,11 +135,22 @@ pub fn accumulate_http(
                     "class {class_name}.{method_name}(): パスパラメータ `:{pname}` と同名の `int` 仮引数が必要です"
                 ));
             }
+        } else if method.params.len() == 1 {
+            if method.params[0].type_name != HTTP_REQUEST_STRUCT {
+                return Err(format!(
+                    "class {class_name}.{method_name}(): `@Get` の仮引数は `{HTTP_REQUEST_STRUCT}` のみです"
+                ));
+            }
         } else if !method.params.is_empty() {
             return Err(format!(
-                "class {class_name}.{method_name}(): `@Get` 付きメソッドは仮引数なしである必要があります"
+                "class {class_name}.{method_name}(): `@Get` 付きメソッドは仮引数なし、または `{HTTP_REQUEST_STRUCT}` 1 個です"
             ));
         }
+        let handler_passes_req = is_post
+            || (!is_post
+                && path_param.is_none()
+                && method.params.len() == 1
+                && method.params[0].type_name == HTTP_REQUEST_STRUCT);
         let route = HttpRoute {
             http_method: if is_post {
                 "POST".to_string()
@@ -148,6 +161,7 @@ pub fn accumulate_http(
             handler_method: method_name.clone(),
             delegate_field: None,
             path_param,
+            handler_passes_req,
         };
         routes_by_class
             .entry(class_name.clone())
@@ -300,7 +314,7 @@ pub fn validate_routes(di: &ResolvedDi, http_routes: &HashMap<String, Vec<HttpRo
 pub fn synthetic_http_handle_method(routes: &[HttpRoute]) -> MethodDecl {
     let mut stmts = Vec::new();
     for route in routes {
-        let handler_args = if route.http_method == "POST" {
+        let handler_args = if route.handler_passes_req {
             vec![Expr::Variable {
                 name: "req".to_string(),
                 span: None,

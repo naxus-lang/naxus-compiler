@@ -7,7 +7,9 @@ use crate::ast::{
 };
 use crate::diagnostic::Diagnostic;
 use crate::naming::class_to_kebab_stem;
-use crate::sem::builtin::{synthetic_list_class, synthetic_map_class, LIST_BUILTIN, MAP_BUILTIN};
+use crate::sem::builtin::{
+    synthetic_list_class, synthetic_map_class, synthetic_point_struct, LIST_BUILTIN, MAP_BUILTIN,
+};
 use crate::sem::decorators::{process_decorators, validate_http_after_resolve, DecoratorArtifacts};
 
 const ENTRY_CLASS: &str = "App";
@@ -76,6 +78,9 @@ pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
     }
     if program_uses_builtin_map(&program, &classes) {
         classes.insert(MAP_BUILTIN.to_string(), synthetic_map_class());
+        if !structs.contains_key("Point") {
+            structs.insert("Point".to_string(), synthetic_point_struct());
+        }
     }
     if program_uses_list(&program) {
         classes.insert(LIST_BUILTIN.to_string(), synthetic_list_class());
@@ -324,6 +329,13 @@ pub fn program_uses_builtin_map(
     classes: &std::collections::HashMap<String, ClassDecl>,
 ) -> bool {
     for item in &program.items {
+        if let TopLevel::Struct(st) = item {
+            for f in &st.fields {
+                if f.type_name == MAP_BUILTIN {
+                    return true;
+                }
+            }
+        }
         let TopLevel::Class(class) = item else {
             continue;
         };

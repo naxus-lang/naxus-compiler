@@ -11,7 +11,12 @@ class UserController {
 
   @Post("/users")
   createUser(req: HttpRequest) {
-    return this.users.createFromJson(req.body);
+    return this.users.createFromRequest(req);
+  }
+
+  @Get("/echo")
+  echo(req: HttpRequest) {
+    return new HttpResponse { status: 200.0, body: req.query };
   }
 
   @Get("/users/:id")

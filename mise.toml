@@ -136,7 +136,11 @@ user42=$(curl -sf http://127.0.0.1:19080/api/users/42 || true)
 test "${user42}" = "user=42"
 badjson=$(curl -s -X POST http://127.0.0.1:19080/api/users -H 'Content-Type: application/json' -d 'not-json' || true)
 test "${badjson}" = "bad json"
-echo "aot-http: GET / => ${body}, GET /health => ${health}, GET /nope => ${nf}, POST /api/users => ${post}, collections => ${post8}, tags => ${post10}, GET /api/users/42 => ${user42}, bad json => ${badjson}"
+wrongct=$(curl -s -X POST http://127.0.0.1:19080/api/users -H 'Content-Type: text/plain' -d '{"id":7}' || true)
+test "${wrongct}" = "unsupported media type"
+echoq=$(curl -sf 'http://127.0.0.1:19080/api/echo?q=hello' || true)
+test "${echoq}" = "q=hello"
+echo "aot-http: GET / => ${body}, GET /health => ${health}, GET /nope => ${nf}, POST /api/users => ${post}, collections => ${post8}, tags => ${post10}, GET /api/users/42 => ${user42}, bad json => ${badjson}, wrong ct => ${wrongct}, echo query => ${echoq}"
 """
 
 [tasks.nx-bench]

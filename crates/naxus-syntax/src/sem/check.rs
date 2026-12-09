@@ -217,7 +217,11 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
         }
         if let Expr::Field { object, field } = receiver.as_ref() {
             if let Expr::Variable { name, .. } = object.as_ref() {
-                if let Some(ValType::Struct(struct_name)) = ctx.local_types.get(name) {
+                let struct_ty = ctx
+                    .local_types
+                    .get(name)
+                    .or_else(|| ctx.param_types.get(name));
+                if let Some(ValType::Struct(struct_name)) = struct_ty {
                     if let Ok(fty) = struct_field_val_type(ctx.di, struct_name, field) {
                         if list_element_type_name(&fty).is_some()
                             || map_value_type_name(&fty).is_some()

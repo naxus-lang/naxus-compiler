@@ -1,9 +1,14 @@
 import { CreateUser } from './create-user.nx';
+import { HttpRequest } from '../../stdlib/http/http-request.nx';
 import { HttpResponse } from '../../stdlib/http/http-response.nx';
 
 class UserService {
-  createFromJson(body: string) {
-    let u = Json.decode<CreateUser>(body);
+  createFromRequest(req: HttpRequest) {
+    let ct = req.headers.getString("content-type");
+    if (ct != "application/json") {
+      return new HttpResponse { status: 415.0, body: "unsupported media type" };
+    }
+    let u = Json.decode<CreateUser>(req.body);
     if (Json.peekDecodeOk() == false) {
       return new HttpResponse { status: 400.0, body: "bad json" };
     }

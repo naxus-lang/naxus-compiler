@@ -1,5 +1,7 @@
 struct HttpRequest {
   method: string;
   path: string;
+  query: string;
   body: string;
+  headers: Map<string, string>;
 }

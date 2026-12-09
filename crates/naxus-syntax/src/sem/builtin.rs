@@ -1,9 +1,30 @@
 //! 組み込みクラス・ランタイム（import 不要）。
 
-use crate::ast::{Block, ClassDecl, MethodDecl, MethodParam, Stmt};
+use crate::ast::{Block, ClassDecl, MethodDecl, MethodParam, Stmt, StructDecl, StructField};
 
 pub const MAP_BUILTIN: &str = "Map";
 pub const LIST_BUILTIN: &str = "List";
+
+/// 組み込み `Map` の `setPoint` / `getPointInto` 型検査用（ユーザーが定義していないときのみ注入）。
+pub fn synthetic_point_struct() -> StructDecl {
+    StructDecl {
+        name: "Point".to_string(),
+        fields: vec![
+            StructField {
+                name: "x".to_string(),
+                type_name: "double".to_string(),
+                nullable: false,
+                type_args: vec![],
+            },
+            StructField {
+                name: "y".to_string(),
+                type_name: "double".to_string(),
+                nullable: false,
+                type_args: vec![],
+            },
+        ],
+    }
+}
 
 pub fn synthetic_map_class() -> ClassDecl {
     let stub = |name: &str, params: Vec<(&str, &str)>, ret_stmt: Stmt| MethodDecl {
