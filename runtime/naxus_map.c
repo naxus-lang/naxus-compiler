@@ -56,6 +56,10 @@ static char *copy_bytes(const char *data, unsigned long len) {
     return p;
 }
 
+void *naxus_map_new(void) {
+    return calloc(1, 1);
+}
+
 static MapEntry *find_entry(void *inst, const NaxusString *key) {
     if (key == NULL) {
         return NULL;

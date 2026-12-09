@@ -521,6 +521,15 @@ pub(crate) fn infer_expr(
                 if name == "Json" && method == "decode" {
                     return infer_json_decode(ctx, type_args, args, span, where_at);
                 }
+                if name == "Json" && method == "peekDecodeOk" {
+                    if !type_args.is_empty() || !args.is_empty() {
+                        return Err(span_diag(
+                            span,
+                            "Json.peekDecodeOk() に引数や型引数は付けられません",
+                        ));
+                    }
+                    return Ok(ValType::Bool);
+                }
                 if name == "Http" {
                     if method != HTTP_SERVE_METHOD {
                         return Err(span_diag(

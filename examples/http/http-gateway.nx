@@ -1,0 +1,8 @@
+import { HealthController } from './health-controller.nx';
+import { UserController } from './user-controller.nx';
+import { HttpCompose } from '../../stdlib/http/http-compose.nx';
+
+@HttpCompose()
+class HttpGateway {
+  constructor(private health: HealthController, private users: UserController) {}
+}

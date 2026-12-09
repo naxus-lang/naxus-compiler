@@ -20,7 +20,7 @@ struct HandlerEntry {
 }
 
 fn builtin_handlers() -> &'static [HandlerEntry] {
-    const HTTP_NAMES: &[&str] = &["Get", "Post", "Controller"];
+    const HTTP_NAMES: &[&str] = &["Get", "Post", "Controller", "HttpCompose"];
     &[
         HandlerEntry {
             names: HTTP_NAMES,

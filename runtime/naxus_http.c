@@ -104,6 +104,47 @@ static int parse_content_length(const char *hdr, size_t hdr_len, size_t *out) {
     return 0;
 }
 
+static long long route_param_int_cstr(const char *pattern, const char *path) {
+    if (pattern == NULL || path == NULL) {
+        return -1;
+    }
+    const char *colon = strrchr(pattern, ':');
+    if (colon == NULL || colon <= pattern || colon[-1] != '/') {
+        return strcmp(pattern, path) == 0 ? 0 : -1;
+    }
+    size_t prefix_len = (size_t)(colon - pattern);
+    if (strncmp(pattern, path, prefix_len) != 0) {
+        return -1;
+    }
+    const char *param = path + prefix_len;
+    if (*param == '\0') {
+        return -1;
+    }
+    if (strchr(param, '/') != NULL) {
+        return -1;
+    }
+    char *end = NULL;
+    long long v = strtoll(param, &end, 10);
+    if (end == param || *end != '\0') {
+        return -1;
+    }
+    return v;
+}
+
+long long naxus_http_route_param_int(const NaxusString *pattern, const NaxusString *path) {
+    if (pattern == NULL || path == NULL || pattern->data == NULL || path->data == NULL) {
+        return -1;
+    }
+    return route_param_int_cstr(pattern->data, path->data);
+}
+
+double naxus_http_route_param_match(const NaxusString *pattern, const NaxusString *path) {
+    if (pattern == NULL || path == NULL) {
+        return 0.0;
+    }
+    return naxus_http_route_param_int(pattern, path) >= 0 ? 1.0 : 0.0;
+}
+
 static void send_response(int fd, int code, const char *status, const char *body, size_t body_len) {
     char hdr[256];
     int hlen = snprintf(

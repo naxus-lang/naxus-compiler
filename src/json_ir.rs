@@ -471,10 +471,10 @@ fn emit_json_map_field(
     } else {
         slot_start
     };
-    let gep = format!("%mgep_{slot_start}");
     out.push_str(&format!(
-        "  {gep} = alloca %Map, align 8\n"
+        "  %mmap_{slot_start} = call ptr @naxus_map_new()\n"
     ));
+    let gep = format!("%mmap_{slot_start}");
     out.push_str(&format!(
         "  %mferr_{slot_start} = call i32 {fill_fn}(ptr %mobj_{slot_start}, ptr {gep})\n"
     ));

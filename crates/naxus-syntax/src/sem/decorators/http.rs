@@ -11,7 +11,8 @@ use crate::sem::decorators::{
 };
 use crate::sem::di::ResolvedDi;
 use crate::sem::types::{
-    method_return_type, ValType, HTTP_HANDLE_METHOD, HTTP_REQUEST_STRUCT, HTTP_RESPONSE_STRUCT,
+    is_primitive_type, method_return_type, ValType, HTTP_HANDLE_METHOD, HTTP_REQUEST_STRUCT,
+    HTTP_RESPONSE_STRUCT,
 };
 
 #[derive(Debug, Clone)]
@@ -19,6 +20,10 @@ pub struct HttpRoute {
     pub http_method: String,
     pub path: String,
     pub handler_method: String,
+    /// `@HttpCompose` 時に `this.<field>.method()` へ委譲するフィールド名。
+    pub delegate_field: Option<String>,
+    /// パス末尾の `/:name`（`GET` の `int` 仮引数と対応）。
+    pub path_param: Option<String>,
 }
 
 pub fn validate_controller_args(dec: &Decorator) -> Result<(), String> {
@@ -104,21 +109,45 @@ pub fn accumulate_http(
                     "class {class_name}.{method_name}(): `@Post` の仮引数は `{HTTP_REQUEST_STRUCT}` 型です"
                 ));
             }
+        }
+        let path = string_from_arg(&app.args[0])?;
+        let prefix = prefixes.get(class_name).map(|s| s.as_str()).unwrap_or("");
+        let full_path = join_controller_path(prefix, &path);
+        let path_param = parse_path_param(&full_path)?;
+        if is_post {
+            if !method.params.is_empty() && path_param.is_none() {
+                // already validated POST req above
+            } else if path_param.is_some() {
+                return Err(format!(
+                    "class {class_name}.{method_name}(): `@Post` にパスパラメータ `/:name` は未対応です"
+                ));
+            }
+        } else if let Some(ref pname) = path_param {
+            if method.params.len() != 1 {
+                return Err(format!(
+                    "class {class_name}.{method_name}(): `@Get(\"…/:{pname}\")` は int 仮引数 1 個が必要です"
+                ));
+            }
+            if method.params[0].type_name != "int" || method.params[0].name != *pname {
+                return Err(format!(
+                    "class {class_name}.{method_name}(): パスパラメータ `:{pname}` と同名の `int` 仮引数が必要です"
+                ));
+            }
         } else if !method.params.is_empty() {
             return Err(format!(
                 "class {class_name}.{method_name}(): `@Get` 付きメソッドは仮引数なしである必要があります"
             ));
         }
-        let path = string_from_arg(&app.args[0])?;
-        let prefix = prefixes.get(class_name).map(|s| s.as_str()).unwrap_or("");
         let route = HttpRoute {
             http_method: if is_post {
                 "POST".to_string()
             } else {
                 "GET".to_string()
             },
-            path: join_controller_path(prefix, &path),
+            path: full_path,
             handler_method: method_name.clone(),
+            delegate_field: None,
+            path_param,
         };
         routes_by_class
             .entry(class_name.clone())
@@ -127,6 +156,92 @@ pub fn accumulate_http(
     }
 
     artifacts.http_routes = routes_by_class;
+    accumulate_http_compose(applications, classes, definitions, artifacts)?;
+    Ok(())
+}
+
+pub fn validate_http_compose_args(dec: &Decorator) -> Result<(), String> {
+    if dec.args.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "デコレータ `@HttpCompose` に引数は書けません（いま: {} 個）",
+            dec.args.len()
+        ))
+    }
+}
+
+fn accumulate_http_compose(
+    applications: &[DecoratorApplication],
+    classes: &HashMap<String, ClassDecl>,
+    definitions: &HashMap<String, DecoratorDefinition>,
+    artifacts: &mut DecoratorArtifacts,
+) -> Result<(), String> {
+    if !definitions.contains_key("HttpCompose") {
+        return Ok(());
+    }
+    let snapshot = artifacts.http_routes.clone();
+    for app in applications {
+        if app.decorator_name != "HttpCompose" {
+            continue;
+        }
+        let DecoratorSite::Class { class_name } = &app.site else {
+            return Err(format!(
+                "デコレータ `@HttpCompose` は class にだけ付けられます（いま: メソッド）"
+            ));
+        };
+        let class = classes
+            .get(class_name)
+            .ok_or_else(|| format!("内部エラー: class がありません: {class_name}"))?;
+        if class.methods.iter().any(|m| m.name == HTTP_HANDLE_METHOD) {
+            return Err(format!(
+                "class {class_name}: 手書き `handle()` と `@HttpCompose` は同時に使えません"
+            ));
+        }
+        for m in &class.methods {
+            if !m.decorators.is_empty() {
+                return Err(format!(
+                    "class {class_name}.{}(): `@HttpCompose` class のメソッドに HTTP デコレータは付けられません",
+                    m.name
+                ));
+            }
+        }
+        let mut merged = Vec::new();
+        for p in &class.ctor_params {
+            if is_primitive_type(p.type_name.as_str()) {
+                return Err(format!(
+                    "class {class_name}: `@HttpCompose` の ctor は controller class のみ受け取れます（いま: `{}`）",
+                    p.type_name
+                ));
+            }
+            let sub = snapshot.get(&p.type_name).ok_or_else(|| {
+                format!(
+                    "class {class_name}: ctor `{name}` の型 `{ty}` に HTTP ルートがありません",
+                    name = p.name,
+                    ty = p.type_name
+                )
+            })?;
+            if sub.is_empty() {
+                return Err(format!(
+                    "class {class_name}: ctor `{name}` の型 `{ty}` のルート表が空です",
+                    name = p.name,
+                    ty = p.type_name
+                ));
+            }
+            for r in sub {
+                merged.push(HttpRoute {
+                    delegate_field: Some(p.name.clone()),
+                    ..r.clone()
+                });
+            }
+        }
+        if merged.is_empty() {
+            return Err(format!(
+                "class {class_name}: `@HttpCompose` の ctor に controller が 1 個以上必要です"
+            ));
+        }
+        artifacts.http_routes.insert(class_name.clone(), merged);
+    }
     Ok(())
 }
 
@@ -145,13 +260,31 @@ pub fn validate_routes(di: &ResolvedDi, http_routes: &HashMap<String, Vec<HttpRo
             .get(class_name)
             .ok_or_else(|| format!("内部エラー: クラスがありません: {class_name}"))?;
         for route in routes {
-            if !class.methods.iter().any(|m| m.name == route.handler_method) {
+            let owner = if let Some(field) = &route.delegate_field {
+                let param = class.ctor_params.iter().find(|p| p.name == *field).ok_or_else(|| {
+                    format!(
+                        "内部エラー: class {class_name} に委譲フィールド `{field}` がありません"
+                    )
+                })?;
+                param.type_name.as_str()
+            } else {
+                class_name.as_str()
+            };
+            let owner_class = di
+                .classes
+                .get(owner)
+                .ok_or_else(|| format!("内部エラー: クラスがありません: {owner}"))?;
+            if !owner_class
+                .methods
+                .iter()
+                .any(|m| m.name == route.handler_method)
+            {
                 return Err(format!(
-                    "内部エラー: ルート先メソッドがありません: {class_name}.{}",
+                    "内部エラー: ルート先メソッドがありません: {owner}.{}",
                     route.handler_method
                 ));
             }
-            let ret = method_return_type(di, class_name, &route.handler_method)
+            let ret = method_return_type(di, owner, &route.handler_method)
                 .map_err(|d| d.to_string())?;
             if ret != ValType::Struct(HTTP_RESPONSE_STRUCT.to_string()) {
                 return Err(format!(
@@ -172,14 +305,24 @@ pub fn synthetic_http_handle_method(routes: &[HttpRoute]) -> MethodDecl {
                 name: "req".to_string(),
                 span: None,
             }]
+        } else if route.path_param.is_some() {
+            vec![route_param_int_expr(route)]
         } else {
             vec![]
+        };
+        let receiver = if let Some(field) = &route.delegate_field {
+            Expr::Field {
+                object: Box::new(Expr::This),
+                field: field.clone(),
+            }
+        } else {
+            Expr::This
         };
         stmts.push(Stmt::If {
             cond: route_match_expr(route),
             then_branch: Block {
                 stmts: vec![Stmt::Return(Expr::MethodCall {
-                    receiver: Box::new(Expr::This),
+                    receiver: Box::new(receiver),
                     method: route.handler_method.clone(),
                     type_args: vec![],
                     args: handler_args,
@@ -223,11 +366,51 @@ fn route_match_expr(route: &HttpRoute) -> Expr {
         callee: "naxus_string_eq".to_string(),
         args: vec![req_field(field), Expr::String(lit.to_string())],
     };
+    let path_cond = if route.path_param.is_some() {
+        Expr::Call {
+            callee: "naxus_http_route_param_match".to_string(),
+            args: vec![Expr::String(route.path.clone()), req_field("path")],
+        }
+    } else {
+        str_eq("path", &route.path)
+    };
     Expr::Binary {
         op: "*".to_string(),
         left: Box::new(str_eq("method", &route.http_method)),
-        right: Box::new(str_eq("path", &route.path)),
+        right: Box::new(path_cond),
     }
+}
+
+fn route_param_int_expr(route: &HttpRoute) -> Expr {
+    Expr::Call {
+        callee: "naxus_http_route_param_int".to_string(),
+        args: vec![
+            Expr::String(route.path.clone()),
+            Expr::Field {
+                object: Box::new(Expr::Variable {
+                    name: "req".to_string(),
+                    span: None,
+                }),
+                field: "path".to_string(),
+            },
+        ],
+    }
+}
+
+fn parse_path_param(path: &str) -> Result<Option<String>, String> {
+    let Some(idx) = path.rfind("/:") else {
+        return Ok(None);
+    };
+    if path[..idx].contains("/:") {
+        return Err(format!(
+            "HTTP パス `{path}` は `/:name` を 1 個だけ末尾に書けます"
+        ));
+    }
+    let name = path[idx + 2..].trim();
+    if name.is_empty() || name.contains('/') {
+        return Err(format!("HTTP パスの `:param` 名が不正です: `{path}`"));
+    }
+    Ok(Some(name.to_string()))
 }
 
 fn controller_prefix_args(args: &[Expr]) -> Result<String, String> {

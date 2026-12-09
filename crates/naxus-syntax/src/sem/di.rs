@@ -545,6 +545,44 @@ fn inject_runtime_externs(extern_fns: &mut std::collections::HashMap<String, Fun
         is_extern: true,
     };
     extern_fns.entry(eq.name.clone()).or_insert(eq);
+    let route_match = FunctionAst {
+        name: "naxus_http_route_param_match".to_string(),
+        params: vec![
+            MethodParam {
+                name: "pattern".to_string(),
+                type_name: "string".to_string(),
+            },
+            MethodParam {
+                name: "path".to_string(),
+                type_name: "string".to_string(),
+            },
+        ],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns
+        .entry(route_match.name.clone())
+        .or_insert(route_match);
+    let route_int = FunctionAst {
+        name: "naxus_http_route_param_int".to_string(),
+        params: vec![
+            MethodParam {
+                name: "pattern".to_string(),
+                type_name: "string".to_string(),
+            },
+            MethodParam {
+                name: "path".to_string(),
+                type_name: "string".to_string(),
+            },
+        ],
+        return_type_name: "int".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns
+        .entry(route_int.name.clone())
+        .or_insert(route_int);
 }
 
 #[cfg(test)]

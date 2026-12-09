@@ -1,7 +1,7 @@
-import { HttpController } from './http-controller.nx';
+import { HttpGateway } from './http-gateway.nx';
 
 class App {
-  constructor(private http: HttpController) {}
+  constructor(private http: HttpGateway) {}
 
   run() {
     Http.serve(19080.0, this.http);

@@ -36,6 +36,9 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
     out.push_str("declare void @naxus_print_string(ptr)\n");
     out.push_str("declare ptr @naxus_string_dup(ptr)\n");
     out.push_str("declare double @naxus_http_serve(double, ptr, ptr)\n");
+    out.push_str("declare i64 @naxus_http_route_param_int(ptr, ptr)\n");
+    out.push_str("declare double @naxus_http_route_param_match(ptr, ptr)\n");
+    out.push_str("declare ptr @naxus_map_new()\n");
     out.push_str("declare double @naxus_kv_set(ptr, ptr)\n");
     out.push_str("declare ptr @naxus_kv_get(ptr)\n");
     out.push_str("declare double @naxus_kv_del(ptr)\n");
@@ -571,6 +574,7 @@ struct FnEmit<'a> {
     di: Option<&'a ResolvedDi>,
     return_type: ValType,
     string_literals: &'a mut Vec<String>,
+    last_json_decode_ok: Option<String>,
 }
 
 impl<'a> FnEmit<'a> {
@@ -633,6 +637,7 @@ impl<'a> FnEmit<'a> {
             di,
             return_type,
             string_literals,
+            last_json_decode_ok: None,
         }
     }
 
@@ -1615,6 +1620,9 @@ impl<'a> FnEmit<'a> {
                     if name == "Json" && method == "decode" {
                         return self.emit_json_decode(type_args, args);
                     }
+                    if name == "Json" && method == "peekDecodeOk" {
+                        return self.emit_json_peek_decode_ok();
+                    }
                     if name == "console" && method == "log" {
                         return self.emit_console_log(args);
                     }
@@ -1896,8 +1904,26 @@ impl<'a> FnEmit<'a> {
             type_name(st)
         ));
         let sym = crate::json_ir::decode_symbol_name(st);
-        self.emit_line(format!("  call i8 @{sym}(ptr {body}, ptr {tmp})"));
+        let ok_tmp = self.fresh_tmp();
+        self.emit_line(format!(
+            "  {ok_tmp} = call i8 @{sym}(ptr {body}, ptr {tmp})"
+        ));
+        self.last_json_decode_ok = Some(ok_tmp);
         Ok((tmp, ValType::Struct(st.clone())))
+    }
+
+    fn emit_json_peek_decode_ok(&mut self) -> Result<(String, ValType), String> {
+        let raw = self
+            .last_json_decode_ok
+            .clone()
+            .ok_or_else(|| {
+                "Json.peekDecodeOk() は直前の Json.decode の直後にだけ使えます".to_string()
+            })?;
+        let cmp = self.fresh_tmp();
+        self.emit_line(format!("  {cmp} = icmp eq i8 {raw}, 0"));
+        let out = self.fresh_tmp();
+        self.emit_line(format!("  {out} = zext i1 {cmp} to i8"));
+        Ok((out, ValType::Bool))
     }
 
     fn emit_nullable_tag_expr(

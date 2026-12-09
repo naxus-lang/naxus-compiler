@@ -217,6 +217,9 @@ fn validate_application_args(dec: &Decorator, def: &DecoratorDefinition) -> Resu
     if def.class_name == "Controller" {
         return http::validate_controller_args(dec);
     }
+    if def.class_name == "HttpCompose" {
+        return http::validate_http_compose_args(dec);
+    }
     if dec.args.len() != def.ctor_params.len() {
         return Err(format!(
             "デコレータ `@{}` の引数は {} 個です（いま: {}）",
