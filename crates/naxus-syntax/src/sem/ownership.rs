@@ -28,13 +28,17 @@ impl OwnershipCtx<'_> {
 }
 
 pub fn is_copy_type(ty: &ValType) -> bool {
-    matches!(ty, ValType::Double | ValType::String | ValType::Native)
+    matches!(
+        ty,
+        ValType::Double | ValType::Int | ValType::Bool | ValType::String | ValType::Native
+            | ValType::Nullable(_)
+    )
 }
 
 pub fn is_non_copy_type(ty: &ValType) -> bool {
     matches!(
         ty,
-        ValType::Struct(_) | ValType::MapInstance { .. }
+        ValType::Struct(_) | ValType::MapInstance { .. } | ValType::ListInstance { .. }
     )
 }
 
@@ -93,7 +97,8 @@ pub fn expr_uses_locals(expr: &Expr, out: &mut HashSet<String>) {
                 expr_uses_locals(e, out);
             }
         }
-        Expr::Number(_) | Expr::String(_) | Expr::This => {}
+        Expr::Number(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Null | Expr::String(_) | Expr::This => {
+        }
     }
 }
 

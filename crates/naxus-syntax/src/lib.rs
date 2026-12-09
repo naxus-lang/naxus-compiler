@@ -23,10 +23,15 @@ pub use sem::decorators::{
     is_decorator_definition_class, registered_handler_names, DecoratorArtifacts, META_DECORATOR_NAME,
 };
 pub use diagnostic::DiagnosticSeverity;
+pub use sem::json::{
+    coerce_field, coerce_json_object_to_struct, coerce_struct_field, parse_json_body_for_struct,
+    parse_json_object, CoercedField, JsonAtom, JsonCoerceError, JsonFieldError,
+};
 pub use sem::layout;
 pub use sem::types::{
     entry_run_return_type, extern_param_types, extern_return_type, infer_method_return,
-    method_param_types, method_return_type, ValType, HTTP_HANDLE_METHOD, HTTP_REQUEST_STRUCT,
+    method_param_types, method_return_type, struct_field_decl_type, nullable_inner, ValType,
+    HTTP_HANDLE_METHOD, HTTP_REQUEST_STRUCT,
     HTTP_RESPONSE_STRUCT, HTTP_SERVE_METHOD,
 };
 

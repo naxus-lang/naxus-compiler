@@ -1,4 +1,5 @@
 struct HttpRequest {
   method: string;
   path: string;
+  body: string;
 }

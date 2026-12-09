@@ -1,13 +1,17 @@
-//! 式・メソッドの値型（MVP: `double` と `string`）。
+//! 式・メソッドの値型（プリミティブ: `double` / `int` / `boolean` / `string`）。
 
 use std::collections::HashMap;
 
-use crate::ast::{Block, ClassDecl, Expr, MethodDecl, Stmt, StructDecl};
+use crate::ast::{Block, ClassDecl, Expr, MethodDecl, Stmt, StructDecl, StructField};
 use crate::di::ResolvedDi;
 use crate::diagnostic::Diagnostic;
 use crate::sem::builtin::MAP_BUILTIN;
 
+pub const LIST_BUILTIN: &str = "List";
+
 pub const PRIMITIVE_DOUBLE: &str = "double";
+pub const PRIMITIVE_INT: &str = "int";
+pub const PRIMITIVE_BOOLEAN: &str = "boolean";
 pub const PRIMITIVE_STRING: &str = "string";
 /// FFI・`this` 受け渡し用の不透明ポインタ（LLVM `ptr`）。
 pub const PRIMITIVE_NATIVE: &str = "native";
@@ -22,19 +26,104 @@ const KV_BUILTIN: &str = "Kv";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValType {
     Double,
+    Int,
+    Bool,
     String,
     Native,
     Struct(String),
     /// 組み込み `Map<K,V>` instance（`new Map<K,V> { … }`）。
     MapInstance { key_type: String, value_type: String },
+    /// 組み込み `List<T>`（JSON デコード・将来の式用）。
+    ListInstance { element_type: String },
+    /// `field?: T`（`T` はプリミティブ）。値が無い状態を `null` で表す。
+    Nullable(Box<ValType>),
+}
+
+fn resolve_named_type(di: &ResolvedDi, type_name: &str) -> Result<ValType, Diagnostic> {
+    if let Some(v) = primitive_name_to_val(type_name) {
+        if v != ValType::Native {
+            return Ok(v);
+        }
+    }
+    if di.structs.contains_key(type_name) {
+        return Ok(ValType::Struct(type_name.to_string()));
+    }
+    Err(Diagnostic::new(format!("未知の型です: {type_name}")))
+}
+
+fn resolve_field_inner(field: &StructField, di: &ResolvedDi) -> Result<ValType, Diagnostic> {
+    match field.type_name.as_str() {
+        LIST_BUILTIN => {
+            if field.type_args.len() != 1 {
+                return Err(Diagnostic::new(
+                    "List フィールドは型引数 1 個です（例: List<string>）".to_string(),
+                ));
+            }
+            let elem = &field.type_args[0];
+            if !json_collection_element_allowed(di, elem) {
+                return Err(Diagnostic::new(format!(
+                    "List の要素型 `{elem}` は未対応です（プリミティブまたは struct）"
+                )));
+            }
+            Ok(ValType::ListInstance {
+                element_type: elem.clone(),
+            })
+        }
+        MAP_BUILTIN => {
+            if field.type_args.len() != 2 {
+                return Err(Diagnostic::new(
+                    "Map フィールドは型引数 2 個です（例: Map<string, string>）".to_string(),
+                ));
+            }
+            if field.type_args[0] != PRIMITIVE_STRING {
+                return Err(Diagnostic::new(
+                    "Map のキー型は string のみです（JSON オブジェクトのキーは string）".to_string(),
+                ));
+            }
+            let vt = &field.type_args[1];
+            if !json_collection_element_allowed(di, vt) {
+                return Err(Diagnostic::new(format!(
+                    "Map の値型 `{vt}` は未対応です（プリミティブまたは struct）"
+                )));
+            }
+            Ok(ValType::MapInstance {
+                key_type: PRIMITIVE_STRING.to_string(),
+                value_type: vt.clone(),
+            })
+        }
+        _ => resolve_named_type(di, &field.type_name),
+    }
+}
+
+fn json_collection_element_allowed(di: &ResolvedDi, name: &str) -> bool {
+    is_primitive_type(name) || di.structs.contains_key(name)
+}
+
+pub fn struct_field_decl_type(
+    field: &StructField,
+    di: &ResolvedDi,
+) -> Result<ValType, Diagnostic> {
+    let inner = resolve_field_inner(field, di)?;
+    if field.nullable {
+        Ok(ValType::Nullable(Box::new(inner)))
+    } else {
+        Ok(inner)
+    }
+}
+
+pub fn nullable_inner<'a>(ty: &'a ValType) -> Option<&'a ValType> {
+    match ty {
+        ValType::Nullable(inner) => Some(inner.as_ref()),
+        _ => None,
+    }
 }
 
 pub fn struct_field_val_type(
-    structs: &HashMap<String, StructDecl>,
+    di: &ResolvedDi,
     struct_name: &str,
     field: &str,
 ) -> Result<ValType, Diagnostic> {
-    let st = structs.get(struct_name).ok_or_else(|| {
+    let st = di.structs.get(struct_name).ok_or_else(|| {
         Diagnostic::new(format!("struct が見つかりません: {struct_name}"))
     })?;
     let f = st
@@ -42,14 +131,14 @@ pub fn struct_field_val_type(
         .iter()
         .find(|f| f.name == field)
         .ok_or_else(|| Diagnostic::new(format!("struct {struct_name} にフィールド {field} がありません")))?;
-    primitive_name_to_val(&f.type_name).ok_or_else(|| {
-        Diagnostic::new(format!("未知のフィールド型です: {}", f.type_name))
-    })
+    struct_field_decl_type(f, di)
 }
 
 fn primitive_name_to_val(name: &str) -> Option<ValType> {
     match name {
         PRIMITIVE_DOUBLE => Some(ValType::Double),
+        PRIMITIVE_INT => Some(ValType::Int),
+        PRIMITIVE_BOOLEAN => Some(ValType::Bool),
         PRIMITIVE_STRING => Some(ValType::String),
         PRIMITIVE_NATIVE => Some(ValType::Native),
         _ => None,
@@ -57,7 +146,14 @@ fn primitive_name_to_val(name: &str) -> Option<ValType> {
 }
 
 pub fn is_primitive_type(name: &str) -> bool {
-    matches!(name, PRIMITIVE_DOUBLE | PRIMITIVE_STRING)
+    matches!(
+        name,
+        PRIMITIVE_DOUBLE | PRIMITIVE_INT | PRIMITIVE_BOOLEAN | PRIMITIVE_STRING
+    )
+}
+
+pub fn is_condition_type(ty: &ValType) -> bool {
+    matches!(ty, ValType::Double | ValType::Int | ValType::Bool)
 }
 
 pub fn extern_return_type(
@@ -108,7 +204,13 @@ pub fn method_return_type(
 }
 
 pub fn entry_run_return_type(di: &ResolvedDi) -> Result<ValType, Diagnostic> {
-    method_return_type(di, &di.entry_class, &di.entry_method)
+    let ty = method_return_type(di, &di.entry_class, &di.entry_method)?;
+    if !matches!(ty, ValType::Double | ValType::String) {
+        return Err(Diagnostic::new(
+            "App.run() の戻りは double または string である必要があります".to_string(),
+        ));
+    }
+    Ok(ty)
 }
 
 pub fn infer_method_return(
@@ -175,23 +277,23 @@ pub fn method_param_types(
 }
 
 fn resolve_method_param_type(di: &ResolvedDi, type_name: &str) -> Result<ValType, Diagnostic> {
-    if type_name == PRIMITIVE_DOUBLE {
-        return Ok(ValType::Double);
-    }
-    if type_name == PRIMITIVE_STRING {
-        return Ok(ValType::String);
-    }
-    if di.structs.contains_key(type_name) {
-        return Ok(ValType::Struct(type_name.to_string()));
-    }
-    if di.classes.contains_key(type_name) {
+    let nullable = type_name.ends_with('?');
+    let base = if nullable {
+        &type_name[..type_name.len().wrapping_sub(1)]
+    } else {
+        type_name
+    };
+    let inner = resolve_named_type(di, base)?;
+    if di.classes.contains_key(base) {
         return Err(Diagnostic::new(format!(
-            "メソッド仮引数にクラス型 `{type_name}` は使えません（struct または暗黙 double のみ）"
+            "メソッド仮引数にクラス型 `{base}` は使えません（struct・プリミティブ・nullable のみ）"
         )));
     }
-    Err(Diagnostic::new(format!(
-        "メソッド仮引数の未知の型です: {type_name}"
-    )))
+    if nullable {
+        Ok(ValType::Nullable(Box::new(inner)))
+    } else {
+        Ok(inner)
+    }
 }
 
 fn method_param_set(di: &ResolvedDi, method: &MethodDecl) -> Result<HashMap<String, ValType>, Diagnostic> {
@@ -279,6 +381,12 @@ pub(crate) fn infer_expr(
 ) -> Result<ValType, Diagnostic> {
     match expr {
         Expr::Number(_) => Ok(ValType::Double),
+        Expr::Int(_) => Ok(ValType::Int),
+        Expr::Bool(_) => Ok(ValType::Bool),
+        Expr::Null => Err(err(
+            where_at,
+            "null リテラルは struct 初期化など期待型が決まる文脈でのみ使えます",
+        )),
         Expr::String(_) => Ok(ValType::String),
         Expr::This => Ok(ValType::Native),
         Expr::Variable { name, span } => {
@@ -300,23 +408,58 @@ pub(crate) fn infer_expr(
             ))
         }
         Expr::Binary { op, left, right } => {
+            if matches!(op.as_str(), "==" | "!=") {
+                if matches!(right.as_ref(), Expr::Null) {
+                    let lt = infer_expr(ctx, left, where_at)?;
+                    if nullable_inner(&lt).is_some() {
+                        return Ok(ValType::Bool);
+                    }
+                }
+                if matches!(left.as_ref(), Expr::Null) {
+                    let rt = infer_expr(ctx, right, where_at)?;
+                    if nullable_inner(&rt).is_some() {
+                        return Ok(ValType::Bool);
+                    }
+                }
+            }
             let lt = infer_expr(ctx, left, where_at)?;
             let rt = infer_expr(ctx, right, where_at)?;
             if matches!(op.as_str(), "==" | "!=") && lt == ValType::String && rt == ValType::String {
                 return Ok(ValType::Double);
             }
-            if lt != ValType::Double || rt != ValType::Double {
+            if lt == ValType::Bool && rt == ValType::Bool {
+                if matches!(op.as_str(), "==" | "!=") {
+                    return Ok(ValType::Bool);
+                }
                 return Err(err(
                     where_at,
-                    format!("演算子 {op} は数値どうし（または string の == / !=）でのみ使えます（MVP）"),
+                    "boolean では == と != のみ使えます".to_string(),
                 ));
             }
-            Ok(ValType::Double)
+            if lt == ValType::Int && rt == ValType::Int {
+                return match op.as_str() {
+                    "==" | "!=" | "<" | ">" | "<=" | ">=" => Ok(ValType::Bool),
+                    "+" | "-" | "*" | "/" => Ok(ValType::Int),
+                    _ => Err(err(where_at, format!("int では未対応の演算子です: {op}"))),
+                };
+            }
+            if lt == ValType::Double && rt == ValType::Double {
+                return Ok(ValType::Double);
+            }
+            Err(err(
+                where_at,
+                format!(
+                    "演算子 {op} は同型の double / int / boolean、または string の == / != で使えます"
+                ),
+            ))
         }
         Expr::Ternary { cond, then_expr, else_expr } => {
             let ct = infer_expr(ctx, cond, where_at)?;
-            if ct != ValType::Double {
-                return Err(err(where_at, "条件式は数値である必要があります（MVP）"));
+            if !is_condition_type(&ct) {
+                return Err(err(
+                    where_at,
+                    "条件式は double / int / boolean である必要があります".to_string(),
+                ));
             }
             let tt = infer_expr(ctx, then_expr, where_at)?;
             let et = infer_expr(ctx, else_expr, where_at)?;
@@ -339,7 +482,7 @@ pub(crate) fn infer_expr(
             let ValType::Struct(struct_name) = ot else {
                 return Err(err(where_at, "フィールドアクセスは struct 変数に対してのみできます（MVP）"));
             };
-            struct_field_val_type(&ctx.di.structs, &struct_name, field)
+            struct_field_val_type(ctx.di, &struct_name, field)
         }
         Expr::StructLit { type_name, .. } => Err(err(
             where_at,
@@ -367,12 +510,16 @@ pub(crate) fn infer_expr(
         Expr::MethodCall {
             receiver,
             method,
+            type_args,
             args,
             span,
         } => {
             if let Expr::Variable { name, .. } = receiver.as_ref() {
                 if name == KV_BUILTIN {
                     return infer_kv_builtin(ctx, method, args, span, where_at);
+                }
+                if name == "Json" && method == "decode" {
+                    return infer_json_decode(ctx, type_args, args, span, where_at);
                 }
                 if name == "Http" {
                     if method != HTTP_SERVE_METHOD {
@@ -524,29 +671,44 @@ fn check_struct_literal(
     let st = ctx.di.structs.get(type_name).ok_or_else(|| {
         Diagnostic::new(format!("{where_at}: 未知の struct です: {type_name}"))
     })?;
-    if fields.len() != st.fields.len() {
-        return Err(Diagnostic::new(format!(
-            "{where_at}: struct {type_name} のリテラルはフィールド {} 個が必要です（いま: {}）",
-            st.fields.len(),
-            fields.len()
-        )));
-    }
     for decl in &st.fields {
         let Some((_, lit_expr)) = fields.iter().find(|(n, _)| n == &decl.name) else {
+            if decl.nullable {
+                continue;
+            }
             return Err(Diagnostic::new(format!(
                 "{where_at}: struct {type_name} のリテラルにフィールド `{}` がありません",
                 decl.name
             )));
         };
-        let expected = primitive_name_to_val(&decl.type_name).ok_or_else(|| {
-            Diagnostic::new(format!("未知のフィールド型です: {}", decl.type_name))
-        })?;
+        let expected = struct_field_decl_type(decl, ctx.di)?;
+        if matches!(lit_expr, Expr::Null) {
+            if !decl.nullable {
+                return Err(Diagnostic::new(format!(
+                    "{where_at}: struct {type_name}.{} は null を許しません",
+                    decl.name
+                )));
+            }
+            continue;
+        }
         let got = infer_expr(ctx, lit_expr, where_at)?;
-        if got != expected {
-            return Err(Diagnostic::new(format!(
-                "{where_at}: struct {type_name}.{} の型が一致しません（期待 {expected:?}、いま {got:?}）",
-                decl.name
-            )));
+        match &expected {
+            ValType::Nullable(inner) => {
+                if got != **inner {
+                    return Err(Diagnostic::new(format!(
+                        "{where_at}: struct {type_name}.{} の型が一致しません（期待 {inner:?}、いま {got:?}）",
+                        decl.name
+                    )));
+                }
+            }
+            other => {
+                if got != *other {
+                    return Err(Diagnostic::new(format!(
+                        "{where_at}: struct {type_name}.{} の型が一致しません（期待 {other:?}、いま {got:?}）",
+                        decl.name
+                    )));
+                }
+            }
         }
     }
     for (extra, _) in fields {
@@ -737,6 +899,41 @@ fn infer_map_instance_method(
         }
     }
     method_return_type(ctx.di, MAP_BUILTIN, method)
+}
+
+fn infer_json_decode(
+    ctx: &MethodTypes<'_>,
+    type_args: &[String],
+    args: &[Expr],
+    span: &Option<crate::ast::SourceSpan>,
+    where_at: &str,
+) -> Result<ValType, Diagnostic> {
+    if type_args.len() != 1 {
+        return Err(span_diag(
+            span,
+            "Json.decode は型引数 1 個（struct 名）です。例: Json.decode<User>(req.body)",
+        ));
+    }
+    let st = &type_args[0];
+    if !ctx.di.structs.contains_key(st) {
+        return Err(span_diag(
+            span,
+            format!("Json.decode の型引数 `{st}` は struct である必要があります"),
+        ));
+    }
+    if args.len() != 1 {
+        return Err(span_diag(
+            span,
+            "Json.decode は JSON 文字列 1 引数です",
+        ));
+    }
+    if infer_expr(ctx, &args[0], where_at)? != ValType::String {
+        return Err(span_diag(
+            span,
+            "Json.decode の引数は string（例: req.body）です",
+        ));
+    }
+    Ok(ValType::Struct(st.clone()))
 }
 
 fn infer_kv_builtin(

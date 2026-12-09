@@ -1,0 +1,478 @@
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct NaxusJsonValue NaxusJsonValue;
+
+typedef enum {
+    NX_JSON_NULL = 0,
+    NX_JSON_STRING,
+    NX_JSON_NUMBER,
+    NX_JSON_BOOL,
+    NX_JSON_OBJECT,
+    NX_JSON_ARRAY,
+} NaxusJsonKind;
+
+typedef struct NaxusString {
+    const char *data;
+    unsigned long len;
+} NaxusString;
+
+extern void naxus_list_string_push_cstr(void *list, const char *cstr);
+extern double naxus_map_set_string(void *inst, const NaxusString *key, const NaxusString *val);
+
+struct NaxusJsonValue {
+    NaxusJsonKind kind;
+    union {
+        char *str;
+        double num;
+        int boolean;
+        struct {
+            char **keys;
+            NaxusJsonValue **values;
+            size_t len;
+        } obj;
+        struct {
+            NaxusJsonValue **values;
+            size_t len;
+        } arr;
+    } as;
+};
+
+static const char *skip_ws(const char *p) {
+    while (*p && isspace((unsigned char)*p)) {
+        p++;
+    }
+    return p;
+}
+
+static NaxusJsonValue *json_new(void) {
+    NaxusJsonValue *v = (NaxusJsonValue *)calloc(1, sizeof(NaxusJsonValue));
+    return v;
+}
+
+static void json_free(NaxusJsonValue *v) {
+    if (v == NULL) {
+        return;
+    }
+    switch (v->kind) {
+    case NX_JSON_STRING:
+        free(v->as.str);
+        break;
+    case NX_JSON_OBJECT:
+        for (size_t i = 0; i < v->as.obj.len; i++) {
+            free(v->as.obj.keys[i]);
+            json_free(v->as.obj.values[i]);
+        }
+        free(v->as.obj.keys);
+        free(v->as.obj.values);
+        break;
+    case NX_JSON_ARRAY:
+        for (size_t i = 0; i < v->as.arr.len; i++) {
+            json_free(v->as.arr.values[i]);
+        }
+        free(v->as.arr.values);
+        break;
+    default:
+        break;
+    }
+    free(v);
+}
+
+static int parse_string(const char **inp, char **out) {
+    const char *p = *inp;
+    if (*p != '"') {
+        return 0;
+    }
+    p++;
+    size_t cap = 32;
+    size_t len = 0;
+    char *buf = (char *)malloc(cap);
+    if (buf == NULL) {
+        return 0;
+    }
+    while (*p && *p != '"') {
+        char c = *p++;
+        if (c == '\\') {
+            c = *p++;
+            if (c == 'u') {
+                p += 4;
+                continue;
+            }
+        }
+        if (len + 1 >= cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (nb == NULL) {
+                free(buf);
+                return 0;
+            }
+            buf = nb;
+        }
+        buf[len++] = c;
+    }
+    if (*p != '"') {
+        free(buf);
+        return 0;
+    }
+    p++;
+    buf[len] = '\0';
+    *out = buf;
+    *inp = p;
+    return 1;
+}
+
+static int parse_number(const char **inp, double *out) {
+    const char *p = *inp;
+    char *end = NULL;
+    double n = strtod(p, &end);
+    if (end == p) {
+        return 0;
+    }
+    *out = n;
+    *inp = end;
+    return 1;
+}
+
+static NaxusJsonValue *parse_value(const char **inp);
+
+static NaxusJsonValue *parse_array(const char **inp) {
+    const char *p = skip_ws(*inp);
+    if (*p != '[') {
+        return NULL;
+    }
+    p++;
+    NaxusJsonValue *arr = json_new();
+    if (arr == NULL) {
+        return NULL;
+    }
+    arr->kind = NX_JSON_ARRAY;
+    p = skip_ws(p);
+    if (*p == ']') {
+        *inp = p + 1;
+        return arr;
+    }
+    for (;;) {
+        NaxusJsonValue *el = parse_value(&p);
+        if (el == NULL) {
+            json_free(arr);
+            return NULL;
+        }
+        size_t n = arr->as.arr.len;
+        NaxusJsonValue **vals =
+            (NaxusJsonValue **)realloc(arr->as.arr.values, (n + 1) * sizeof(NaxusJsonValue *));
+        if (vals == NULL) {
+            json_free(el);
+            json_free(arr);
+            return NULL;
+        }
+        arr->as.arr.values = vals;
+        arr->as.arr.values[n] = el;
+        arr->as.arr.len = n + 1;
+        p = skip_ws(p);
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (*p == ']') {
+            *inp = p + 1;
+            return arr;
+        }
+        json_free(arr);
+        return NULL;
+    }
+}
+
+static NaxusJsonValue *parse_object(const char **inp) {
+    const char *p = skip_ws(*inp);
+    if (*p != '{') {
+        return NULL;
+    }
+    p++;
+    NaxusJsonValue *obj = json_new();
+    if (obj == NULL) {
+        return NULL;
+    }
+    obj->kind = NX_JSON_OBJECT;
+    p = skip_ws(p);
+    if (*p == '}') {
+        *inp = p + 1;
+        return obj;
+    }
+    for (;;) {
+        p = skip_ws(p);
+        char *key = NULL;
+        if (!parse_string(&p, &key)) {
+            json_free(obj);
+            return NULL;
+        }
+        p = skip_ws(p);
+        if (*p != ':') {
+            free(key);
+            json_free(obj);
+            return NULL;
+        }
+        p++;
+        NaxusJsonValue *val = parse_value(&p);
+        if (val == NULL) {
+            free(key);
+            json_free(obj);
+            return NULL;
+        }
+        size_t n = obj->as.obj.len;
+        char **keys = (char **)realloc(obj->as.obj.keys, (n + 1) * sizeof(char *));
+        NaxusJsonValue **vals =
+            (NaxusJsonValue **)realloc(obj->as.obj.values, (n + 1) * sizeof(NaxusJsonValue *));
+        if (keys == NULL || vals == NULL) {
+            free(key);
+            json_free(val);
+            json_free(obj);
+            return NULL;
+        }
+        obj->as.obj.keys = keys;
+        obj->as.obj.values = vals;
+        obj->as.obj.keys[n] = key;
+        obj->as.obj.values[n] = val;
+        obj->as.obj.len = n + 1;
+        p = skip_ws(p);
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (*p == '}') {
+            *inp = p + 1;
+            return obj;
+        }
+        json_free(obj);
+        return NULL;
+    }
+}
+
+static NaxusJsonValue *parse_value(const char **inp) {
+    const char *p = skip_ws(*inp);
+    if (*p == '"') {
+        NaxusJsonValue *v = json_new();
+        if (v == NULL) {
+            return NULL;
+        }
+        v->kind = NX_JSON_STRING;
+        if (!parse_string(&p, &v->as.str)) {
+            json_free(v);
+            return NULL;
+        }
+        *inp = p;
+        return v;
+    }
+    if (strncmp(p, "null", 4) == 0) {
+        *inp = p + 4;
+        NaxusJsonValue *v = json_new();
+        if (v == NULL) {
+            return NULL;
+        }
+        v->kind = NX_JSON_NULL;
+        return v;
+    }
+    if (strncmp(p, "true", 4) == 0) {
+        *inp = p + 4;
+        NaxusJsonValue *v = json_new();
+        v->kind = NX_JSON_BOOL;
+        v->as.boolean = 1;
+        return v;
+    }
+    if (strncmp(p, "false", 5) == 0) {
+        *inp = p + 5;
+        NaxusJsonValue *v = json_new();
+        v->kind = NX_JSON_BOOL;
+        v->as.boolean = 0;
+        return v;
+    }
+    if (*p == '{') {
+        NaxusJsonValue *o = parse_object(inp);
+        return o;
+    }
+    if (*p == '[') {
+        NaxusJsonValue *a = parse_array(inp);
+        return a;
+    }
+    if (*p == '-' || isdigit((unsigned char)*p)) {
+        double n;
+        if (!parse_number(&p, &n)) {
+            return NULL;
+        }
+        NaxusJsonValue *v = json_new();
+        v->kind = NX_JSON_NUMBER;
+        v->as.num = n;
+        *inp = p;
+        return v;
+    }
+    return NULL;
+}
+
+NaxusJsonValue *naxus_json_parse(const char *text) {
+    if (text == NULL) {
+        return NULL;
+    }
+    const char *p = skip_ws(text);
+    NaxusJsonValue *v = parse_value(&p);
+    if (v == NULL) {
+        return NULL;
+    }
+    p = skip_ws(p);
+    if (*p != '\0') {
+        json_free(v);
+        return NULL;
+    }
+    if (v->kind != NX_JSON_OBJECT) {
+        json_free(v);
+        return NULL;
+    }
+    return v;
+}
+
+void naxus_json_free(NaxusJsonValue *v) {
+    json_free(v);
+}
+
+static const NaxusJsonValue *object_get(const NaxusJsonValue *obj, const char *key) {
+    if (obj == NULL || obj->kind != NX_JSON_OBJECT || key == NULL) {
+        return NULL;
+    }
+    for (size_t i = 0; i < obj->as.obj.len; i++) {
+        if (strcmp(obj->as.obj.keys[i], key) == 0) {
+            return obj->as.obj.values[i];
+        }
+    }
+    return NULL;
+}
+
+int naxus_json_object_unknown_key(
+    const NaxusJsonValue *obj,
+    const char *const *allowed,
+    size_t allowed_len) {
+    if (obj == NULL || obj->kind != NX_JSON_OBJECT) {
+        return 1;
+    }
+    for (size_t i = 0; i < obj->as.obj.len; i++) {
+        const char *k = obj->as.obj.keys[i];
+        int ok = 0;
+        for (size_t j = 0; j < allowed_len; j++) {
+            if (strcmp(k, allowed[j]) == 0) {
+                ok = 1;
+                break;
+            }
+        }
+        if (!ok) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* 0 = missing/null (nullable), 1 = ok, -1 = error */
+static int atom_for_field(
+    const NaxusJsonValue *obj,
+    const char *key,
+    int nullable,
+    const NaxusJsonValue **out) {
+    const NaxusJsonValue *v = object_get(obj, key);
+    if (v == NULL) {
+        if (nullable) {
+            *out = NULL;
+            return 0;
+        }
+        return -1;
+    }
+    if (v->kind == NX_JSON_NULL) {
+        if (nullable) {
+            *out = NULL;
+            return 0;
+        }
+        return -1;
+    }
+    *out = v;
+    return 1;
+}
+
+int naxus_json_value_kind(const NaxusJsonValue *v) {
+    if (v == NULL) {
+        return NX_JSON_NULL;
+    }
+    return (int)v->kind;
+}
+
+double naxus_json_value_as_number(const NaxusJsonValue *v) {
+    if (v != NULL && v->kind == NX_JSON_NUMBER) {
+        return v->as.num;
+    }
+    return 0.0;
+}
+
+int naxus_json_value_as_bool(const NaxusJsonValue *v) {
+    if (v != NULL && v->kind == NX_JSON_BOOL) {
+        return v->as.boolean;
+    }
+    return 0;
+}
+
+const char *naxus_json_value_as_cstr(const NaxusJsonValue *v) {
+    if (v != NULL && v->kind == NX_JSON_STRING && v->as.str != NULL) {
+        return v->as.str;
+    }
+    return NULL;
+}
+
+const NaxusJsonValue *naxus_json_value_as_object(const NaxusJsonValue *v) {
+    if (v != NULL && v->kind == NX_JSON_OBJECT) {
+        return v;
+    }
+    return NULL;
+}
+
+const NaxusJsonValue *naxus_json_object_field(const NaxusJsonValue *obj, const char *key) {
+    return object_get(obj, key);
+}
+
+const NaxusJsonValue *naxus_json_value_as_array(const NaxusJsonValue *v) {
+    if (v != NULL && v->kind == NX_JSON_ARRAY) {
+        return v;
+    }
+    return NULL;
+}
+
+/* 0 = ok, -1 = 型不正 */
+int naxus_json_fill_list_string(const NaxusJsonValue *arr, void *list) {
+    if (arr == NULL || arr->kind != NX_JSON_ARRAY || list == NULL) {
+        return -1;
+    }
+    for (size_t i = 0; i < arr->as.arr.len; i++) {
+        const char *s = naxus_json_value_as_cstr(arr->as.arr.values[i]);
+        if (s == NULL) {
+            return -1;
+        }
+        naxus_list_string_push_cstr(list, s);
+    }
+    return 0;
+}
+
+int naxus_json_fill_map_string(const NaxusJsonValue *obj, void *map_inst) {
+    if (obj == NULL || obj->kind != NX_JSON_OBJECT || map_inst == NULL) {
+        return -1;
+    }
+    for (size_t i = 0; i < obj->as.obj.len; i++) {
+        const char *key = obj->as.obj.keys[i];
+        const char *val = naxus_json_value_as_cstr(obj->as.obj.values[i]);
+        if (key == NULL || val == NULL) {
+            return -1;
+        }
+        NaxusString k;
+        NaxusString v;
+        k.data = key;
+        k.len = strlen(key);
+        v.data = val;
+        v.len = strlen(val);
+        if (naxus_map_set_string(map_inst, &k, &v) != 0.0) {
+            return -1;
+        }
+    }
+    return 0;
+}

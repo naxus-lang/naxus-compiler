@@ -60,10 +60,10 @@ pub fn accumulate_http(
     }
 
     for app in applications {
-        if app.decorator_name != "Get" {
+        if app.decorator_name != "Get" && app.decorator_name != "Post" {
             continue;
         }
-        if !definitions.contains_key("Get") {
+        if !definitions.contains_key(&app.decorator_name) {
             continue;
         }
         let DecoratorSite::Method {
@@ -92,15 +92,31 @@ pub fn accumulate_http(
             .iter()
             .find(|m| m.name == *method_name)
             .ok_or_else(|| format!("内部エラー: method がありません: {class_name}.{method_name}"))?;
-        if !method.params.is_empty() {
+        let is_post = app.decorator_name == "Post";
+        if is_post {
+            if method.params.len() != 1 {
+                return Err(format!(
+                    "class {class_name}.{method_name}(): `@Post` は `req: {HTTP_REQUEST_STRUCT}` の仮引数 1 個が必要です"
+                ));
+            }
+            if method.params[0].type_name != HTTP_REQUEST_STRUCT {
+                return Err(format!(
+                    "class {class_name}.{method_name}(): `@Post` の仮引数は `{HTTP_REQUEST_STRUCT}` 型です"
+                ));
+            }
+        } else if !method.params.is_empty() {
             return Err(format!(
-                "class {class_name}.{method_name}(): `@Get` 付きメソッドは仮引数なしである必要があります（MVP）"
+                "class {class_name}.{method_name}(): `@Get` 付きメソッドは仮引数なしである必要があります"
             ));
         }
         let path = string_from_arg(&app.args[0])?;
         let prefix = prefixes.get(class_name).map(|s| s.as_str()).unwrap_or("");
         let route = HttpRoute {
-            http_method: "GET".to_string(),
+            http_method: if is_post {
+                "POST".to_string()
+            } else {
+                "GET".to_string()
+            },
             path: join_controller_path(prefix, &path),
             handler_method: method_name.clone(),
         };
@@ -151,13 +167,22 @@ pub fn validate_routes(di: &ResolvedDi, http_routes: &HashMap<String, Vec<HttpRo
 pub fn synthetic_http_handle_method(routes: &[HttpRoute]) -> MethodDecl {
     let mut stmts = Vec::new();
     for route in routes {
+        let handler_args = if route.http_method == "POST" {
+            vec![Expr::Variable {
+                name: "req".to_string(),
+                span: None,
+            }]
+        } else {
+            vec![]
+        };
         stmts.push(Stmt::If {
             cond: route_match_expr(route),
             then_branch: Block {
                 stmts: vec![Stmt::Return(Expr::MethodCall {
                     receiver: Box::new(Expr::This),
                     method: route.handler_method.clone(),
-                    args: vec![],
+                    type_args: vec![],
+                    args: handler_args,
                     span: None,
                 })],
             },

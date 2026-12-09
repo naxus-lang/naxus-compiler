@@ -243,6 +243,16 @@ pub(crate) fn validate_const_arg(arg: &Expr, type_name: &str) -> Result<(), Stri
                 return Err("デコレータ引数は double リテラルである必要があります".to_string());
             }
         }
+        "int" => {
+            if !matches!(arg, Expr::Int(_)) {
+                return Err("デコレータ引数は int リテラルである必要があります".to_string());
+            }
+        }
+        "boolean" => {
+            if !matches!(arg, Expr::Bool(_)) {
+                return Err("デコレータ引数は true / false リテラルである必要があります".to_string());
+            }
+        }
         other => return Err(format!("デコレータ定義の未対応 ctor 型です: {other}")),
     }
     Ok(())

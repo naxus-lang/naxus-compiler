@@ -1,6 +1,7 @@
 //! naxus: `.nx` → LLVM IR（`.ll`）。JIT は使わない。
 
 mod codegen;
+mod json_ir;
 
 use std::env;
 use std::fs;

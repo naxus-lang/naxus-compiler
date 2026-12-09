@@ -20,9 +20,13 @@ pub enum Token {
     Constructor,
     This,
     Private,
+    True,
+    False,
+    Null,
     Ident(String),
     StringLiteral(String),
     Number(f64),
+    Int(i64),
     Op(String),
     LParen,
     RParen,
@@ -140,9 +144,7 @@ impl<'a> Lexer<'a> {
                     Token::At
                 }
                 '\'' | '"' => self.lex_string(ch)?,
-                '0'..='9' => {
-                    Token::Number(self.lex_number(start)?)
-                }
+                '0'..='9' => self.lex_number_token(start)?,
                 'a'..='z' | 'A'..='Z' | '_' => self.lex_ident(),
                 '+' | '-' | '*' | '/' | '=' | '<' | '>' | '!' => self.lex_operator(ch),
                 _ => return Err((self.line, "未対応の文字です")),
@@ -202,15 +204,26 @@ impl<'a> Lexer<'a> {
         Ok(())
     }
 
-    fn lex_number(&mut self, start: usize) -> Result<f64, (usize, &'static str)> {
-        while matches!(
-            self.chars.peek(),
-            Some(c) if c.is_ascii_digit() || *c == '.'
-        ) {
+    fn lex_number_token(&mut self, start: usize) -> Result<Token, (usize, &'static str)> {
+        while matches!(self.chars.peek(), Some(c) if c.is_ascii_digit()) {
             self.bump();
         }
+        if self.chars.peek() == Some(&'.') {
+            self.bump();
+            while matches!(self.chars.peek(), Some(c) if c.is_ascii_digit()) {
+                self.bump();
+            }
+            let slice = &self.input[start..self.pos];
+            let n: f64 = slice
+                .parse()
+                .map_err(|_| (self.line, "数値が不正です"))?;
+            return Ok(Token::Number(n));
+        }
         let slice = &self.input[start..self.pos];
-        slice.parse().map_err(|_| (self.line, "数値が不正です"))
+        let n: i64 = slice
+            .parse()
+            .map_err(|_| (self.line, "整数が不正です"))?;
+        Ok(Token::Int(n))
     }
 
     fn lex_string(&mut self, quote: char) -> Result<Token, (usize, &'static str)> {
@@ -256,6 +269,9 @@ impl<'a> Lexer<'a> {
             "import" => Token::Import,
             "from" => Token::From,
             "private" => Token::Private,
+            "true" => Token::True,
+            "false" => Token::False,
+            "null" => Token::Null,
             _ => Token::Ident(word.to_string()),
         }
     }

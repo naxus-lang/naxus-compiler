@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -14,6 +15,7 @@ typedef struct NaxusString {
 typedef struct {
     const NaxusString *method;
     const NaxusString *path;
+    const NaxusString *body;
 } NaxusHttpRequest;
 
 typedef struct {
@@ -65,6 +67,41 @@ static int parse_request_line(
         return 0;
     }
     return 1;
+}
+
+static const char *header_body_sep(const char *buf, size_t n) {
+    for (size_t i = 0; i + 3 < n; i++) {
+        if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+            return buf + i + 4;
+        }
+    }
+    return NULL;
+}
+
+static int parse_content_length(const char *hdr, size_t hdr_len, size_t *out) {
+    const char *key = "Content-Length:";
+    const char *p = hdr;
+    while ((size_t)(p - hdr) + strlen(key) <= hdr_len) {
+        if (strncasecmp(p, key, strlen(key)) == 0) {
+            p += strlen(key);
+            while (p < hdr + hdr_len && (*p == ' ' || *p == '\t')) {
+                p++;
+            }
+            char *end = NULL;
+            long v = strtol(p, &end, 10);
+            if (end == p || v < 0) {
+                return 0;
+            }
+            *out = (size_t)v;
+            return 1;
+        }
+        const char *nl = memchr(p, '\n', (size_t)(hdr + hdr_len - p));
+        if (nl == NULL) {
+            break;
+        }
+        p = nl + 1;
+    }
+    return 0;
 }
 
 static void send_response(int fd, int code, const char *status, const char *body, size_t body_len) {
@@ -139,7 +176,29 @@ double naxus_http_serve(double port, void *inst, NaxusHttpHandleFn handle) {
 
         NaxusString method_str = { method_buf, strlen(method_buf) };
         NaxusString path_str = { path_buf, strlen(path_buf) };
-        NaxusHttpRequest req = { &method_str, &path_str };
+        static char body_buf[4096];
+        static NaxusString body_str = { "", 0 };
+        body_str.data = "";
+        body_str.len = 0;
+        const char *sep = header_body_sep(buf, (size_t)n);
+        if (sep != NULL) {
+            size_t hdr_len = (size_t)(sep - buf);
+            size_t want = (size_t)(buf + n - sep);
+            size_t content_len = 0;
+            if (parse_content_length(buf, hdr_len, &content_len) && content_len < want) {
+                want = content_len;
+            }
+            if (want > sizeof(body_buf) - 1) {
+                want = sizeof(body_buf) - 1;
+            }
+            if (want > 0) {
+                memcpy(body_buf, sep, want);
+                body_buf[want] = '\0';
+                body_str.data = body_buf;
+                body_str.len = want;
+            }
+        }
+        NaxusHttpRequest req = { &method_str, &path_str, &body_str };
 
         const NaxusHttpResponse *resp = handle(inst, &req);
         int code = 404;

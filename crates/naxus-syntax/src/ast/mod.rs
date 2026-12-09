@@ -56,7 +56,11 @@ pub struct StructDecl {
 #[derive(Debug, Clone)]
 pub struct StructField {
     pub name: String,
+    /// `field?: T` — JSON / 式上の null を許す（型 `T` はプリミティブ）。
+    pub nullable: bool,
     pub type_name: String,
+    /// `List<string>` / `Map<string, int>` など（プリミティブ・単一 ident のときは空）。
+    pub type_args: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -152,6 +156,8 @@ pub enum Expr {
     MethodCall {
         receiver: Box<Expr>,
         method: String,
+        /// `Json.decode<User>(...)` など。
+        type_args: Vec<String>,
         args: Vec<Expr>,
         span: Option<SourceSpan>,
     },
@@ -165,6 +171,10 @@ pub enum Expr {
     },
     This,
     Number(f64),
+    Int(i64),
+    Bool(bool),
+    /// リテラル `null`（nullable フィールド・式用）。
+    Null,
     String(String),
     Variable {
         name: String,

@@ -114,7 +114,8 @@ set -eu
 BIN=out/examples/http/main
 mkdir -p out/examples/http
 xcrun clang -Wno-override-module "$PWD/out/examples/http/main.ll" \
-  "$PWD/runtime/naxus_rt.c" "$PWD/runtime/naxus_http.c" -o "$BIN"
+  "$PWD/runtime/naxus_rt.c" "$PWD/runtime/naxus_http.c" "$PWD/runtime/naxus_json.c" \
+  "$PWD/runtime/naxus_list.c" "$PWD/runtime/naxus_map.c" -o "$BIN"
 "$BIN" &
 pid=$!
 trap 'kill "${pid}" 2>/dev/null || true' EXIT
@@ -125,7 +126,11 @@ health=$(curl -sf http://127.0.0.1:19080/health || true)
 test "${health}" = "ok"
 nf=$(curl -s http://127.0.0.1:19080/nope || true)
 test "${nf}" = "Not Found"
-echo "aot-http: GET / => ${body}, GET /health => ${health}, GET /nope => ${nf}"
+post=$(curl -sf -X POST http://127.0.0.1:19080/users -H 'Content-Type: application/json' -d '{"id":7,"nickname":""}' || true)
+test "${post}" = "id=7,null"
+post8=$(curl -sf -X POST http://127.0.0.1:19080/users -H 'Content-Type: application/json' -d '{"id":8,"tags":[],"meta":{}}' || true)
+test "${post8}" = "id=8,collections"
+echo "aot-http: GET / => ${body}, GET /health => ${health}, GET /nope => ${nf}, POST /users => ${post}, POST collections => ${post8}"
 """
 
 [tasks.nx-bench]

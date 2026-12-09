@@ -1,4 +1,4 @@
-//! 意味解析（`double` / `string` MVP）。
+//! 意味解析（プリミティブ: `double` / `int` / `boolean` / `string`）。
 
 use std::collections::{HashMap, HashSet};
 
@@ -8,7 +8,8 @@ use crate::diagnostic::Diagnostic;
 use crate::sem::builtin::MAP_BUILTIN;
 use crate::sem::ownership::{check_expr_uses_locals, check_return_ownership, OwnershipCtx};
 use crate::sem::types::{
-    infer_expr, infer_method_return, is_primitive_type, method_param_types, MethodTypes, ValType,
+    entry_run_return_type, infer_expr, infer_method_return, is_primitive_type, method_param_types,
+    MethodTypes, ValType,
 };
 
 const ALLOWED_BINOPS: &[&str] = &["+", "-", "*", "/", "<", ">", "<=", ">=", "==", "!="];
@@ -34,6 +35,7 @@ pub fn check(di: &ResolvedDi) -> Result<(), Diagnostic> {
             infer_method_return(di, class, method)?;
         }
     }
+    entry_run_return_type(di)?;
     Ok(())
 }
 
@@ -194,12 +196,13 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
     if let Expr::MethodCall {
         receiver,
         method,
+        type_args: _,
         args,
         span,
     } = expr
     {
         if let Expr::Variable { name, .. } = receiver.as_ref() {
-            if name == "console" || name == "Http" || name == "Kv" {
+            if name == "console" || name == "Http" || name == "Kv" || name == "Json" {
                 infer_expr(&ctx.types_ctx(), expr, where_at)?;
                 return Ok(());
             }

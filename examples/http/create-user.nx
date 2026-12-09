@@ -1,0 +1,6 @@
+struct CreateUser {
+  id: int;
+  nickname?: string;
+  tags?: List<string>;
+  meta?: Map<string, string>;
+}

@@ -7,12 +7,37 @@ typedef struct NaxusString {
     unsigned long len;
 } NaxusString;
 
+NaxusString *naxus_string_from_cstr(const char *s) {
+    NaxusString *out = (NaxusString *)malloc(sizeof(NaxusString));
+    if (out == NULL) {
+        return NULL;
+    }
+    if (s == NULL) {
+        out->data = "";
+        out->len = 0;
+        return out;
+    }
+    size_t len = strlen(s);
+    char *buf = (char *)malloc(len + 1);
+    if (buf == NULL) {
+        free(out);
+        return NULL;
+    }
+    memcpy(buf, s, len + 1);
+    out->data = buf;
+    out->len = len;
+    return out;
+}
+
 NaxusString *naxus_string_dup(const NaxusString *s) {
     NaxusString *out = (NaxusString *)malloc(sizeof(NaxusString));
     if (out == NULL) {
         return NULL;
     }
-    if (s == NULL || s->data == NULL || s->len == 0) {
+    if (s == NULL) {
+        return NULL;
+    }
+    if (s->data == NULL || s->len == 0) {
         out->data = "";
         out->len = 0;
         return out;

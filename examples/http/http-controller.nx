@@ -1,5 +1,7 @@
 import { HelloService } from './hello-service.nx';
+import { CreateUser } from './create-user.nx';
 import { Get } from '../../stdlib/http/get.nx';
+import { Post } from '../../stdlib/http/post.nx';
 import { HttpRequest } from '../../stdlib/http/http-request.nx';
 import { HttpResponse } from '../../stdlib/http/http-response.nx';
 
@@ -14,5 +16,25 @@ class HttpController {
   @Get("/health")
   getHealth() {
     return new HttpResponse { status: 200.0, body: "ok" };
+  }
+
+  @Post("/users")
+  createUser(req: HttpRequest) {
+    let u = Json.decode<CreateUser>(req.body);
+    if (u.id == 7) {
+      if (u.nickname == null) {
+        return new HttpResponse { status: 200.0, body: "id=7,null" };
+      }
+    }
+    if (u.id == 8) {
+      if (u.tags == null) {
+        return new HttpResponse { status: 400.0, body: "bad" };
+      }
+      if (u.meta == null) {
+        return new HttpResponse { status: 400.0, body: "bad" };
+      }
+      return new HttpResponse { status: 200.0, body: "id=8,collections" };
+    }
+    return new HttpResponse { status: 400.0, body: "bad" };
   }
 }

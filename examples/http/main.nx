@@ -4,7 +4,7 @@ class App {
   constructor(private http: HttpController) {}
 
   run() {
-    Http.serve(19080, this.http);
-    return 0;
+    Http.serve(19080.0, this.http);
+    return 0.0;
   }
 }

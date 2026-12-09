@@ -307,7 +307,13 @@ fn expr_uses_map(expr: &Expr) -> bool {
         Expr::Field { object, .. } => expr_uses_map(object),
         Expr::Assign { value, .. } => expr_uses_map(value),
         Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_map(e)),
-        Expr::Variable { .. } | Expr::This | Expr::Number(_) | Expr::String(_) => false,
+        Expr::Variable { .. }
+        | Expr::This
+        | Expr::Number(_)
+        | Expr::Int(_)
+        | Expr::Bool(_)
+        | Expr::Null
+        | Expr::String(_) => false,
     }
 }
 
@@ -409,6 +415,9 @@ fn expr_uses_string_eq(expr: &crate::ast::Expr) -> bool {
         crate::ast::Expr::Variable { .. }
         | crate::ast::Expr::This
         | crate::ast::Expr::Number(_)
+        | crate::ast::Expr::Int(_)
+        | crate::ast::Expr::Bool(_)
+        | crate::ast::Expr::Null
         | crate::ast::Expr::String(_) => false,
     }
 }

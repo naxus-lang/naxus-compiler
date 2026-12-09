@@ -7,7 +7,9 @@ use crate::ast::{ClassDecl, FileDecl, FunctionAst, Program, StructDecl, TopLevel
 use crate::naming::{class_to_kebab_stem, kebab_stem_to_class};
 use crate::parser::parse_source_file;
 use crate::sem::builtin::MAP_BUILTIN;
-use crate::sem::types::is_primitive_type;
+use crate::sem::decorators::DecoratorArtifacts;
+use crate::sem::di::ResolvedDi;
+use crate::sem::types::{is_primitive_type, struct_field_decl_type};
 
 const ENTRY_CLASS: &str = "App";
 const ENTRY_FILE: &str = "main.nx";
@@ -46,6 +48,7 @@ pub fn load_program(entry: &Path) -> Result<Program, String> {
         ));
     }
 
+    validate_all_struct_fields(&structs, &struct_files)?;
     validate_ctor_dependencies(&classes, &class_files, &structs)?;
 
     let app = classes
@@ -131,7 +134,6 @@ fn load_file(
         }
         FileDecl::Struct(st) => {
             validate_type_name_for_file(&canonical, &st.name)?;
-            validate_struct_fields(path, st)?;
             if structs.contains_key(&st.name) {
                 return Err(format!("struct 名が重複しています: {}", st.name));
             }
@@ -197,16 +199,32 @@ fn load_file(
     Ok(())
 }
 
-fn validate_struct_fields(path: &Path, st: &StructDecl) -> Result<(), String> {
-    for field in &st.fields {
-        if !is_primitive_type(&field.type_name) {
-            return Err(format!(
-                "{}: struct {} のフィールド `{}` は MVP では double または string のみです（いま: {}）",
-                path.display(),
-                st.name,
-                field.name,
-                field.type_name
-            ));
+fn validate_all_struct_fields(
+    structs: &HashMap<String, StructDecl>,
+    struct_files: &HashMap<String, PathBuf>,
+) -> Result<(), String> {
+    let di = ResolvedDi {
+        classes: HashMap::new(),
+        structs: structs.clone(),
+        extern_fns: HashMap::new(),
+        providers: vec![],
+        entry_class: ENTRY_CLASS.to_string(),
+        entry_method: "run".to_string(),
+        decorator_artifacts: DecoratorArtifacts::default(),
+        warnings: vec![],
+    };
+    for (name, st) in structs {
+        let path = struct_files
+            .get(name)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| name.clone());
+        for field in &st.fields {
+            struct_field_decl_type(field, &di).map_err(|d| {
+                format!(
+                    "{path}: struct {name} のフィールド `{}`: {}",
+                    field.name, d.message
+                )
+            })?;
         }
     }
     Ok(())
@@ -285,9 +303,12 @@ fn validate_ctor_dependencies(
             .unwrap_or_else(|| owner.clone());
         for param in &class.ctor_params {
             if crate::sem::decorators::is_decorator_definition_class(class) {
-                if !matches!(param.type_name.as_str(), "string" | "double") {
+                if !matches!(
+                    param.type_name.as_str(),
+                    "string" | "double" | "int" | "boolean"
+                ) {
                     return Err(format!(
-                        "{from}: デコレータ定義 class の ctor は string / double のみです（いま: `{}`）",
+                        "{from}: デコレータ定義 class の ctor は string / double / int / boolean のみです（いま: `{}`）",
                         param.type_name
                     ));
                 }

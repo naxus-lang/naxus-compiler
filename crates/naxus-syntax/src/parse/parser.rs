@@ -81,12 +81,25 @@ impl Parser {
                     "struct はメソッドを持てません（フィールドのみ `名前: 型;`）",
                 ));
             }
+            let nullable = if self.check(&Token::Question) {
+                self.advance();
+                true
+            } else {
+                false
+            };
             self.expect(&Token::Colon, ":")?;
             let type_name = self.expect_ident("型名")?;
+            let type_args = if self.check_op("<") {
+                self.parse_type_args_after_lt()?
+            } else {
+                Vec::new()
+            };
             self.expect(&Token::Semi, ";")?;
             fields.push(StructField {
                 name: field_name,
+                nullable,
                 type_name,
+                type_args,
             });
         }
         self.expect(&Token::RBrace, "}")?;
@@ -246,12 +259,16 @@ impl Parser {
         }
         loop {
             let name = self.expect_ident("仮引数")?;
-            let type_name = if self.check(&Token::Colon) {
+            let mut type_name = if self.check(&Token::Colon) {
                 self.advance();
                 self.expect_ident("型名")?
             } else {
                 "double".to_string()
             };
+            if self.check(&Token::Question) {
+                self.advance();
+                type_name.push('?');
+            }
             params.push(MethodParam { name, type_name });
             if self.check(&Token::Comma) {
                 self.advance();
@@ -431,6 +448,11 @@ impl Parser {
             }
             self.advance();
             let (field, span) = self.expect_ident_spanned("フィールド名")?;
+            let type_args = if self.check_op("<") {
+                self.parse_type_args_after_lt()?
+            } else {
+                Vec::new()
+            };
             if self.check(&Token::LParen) {
                 self.advance();
                 let args = self.parse_call_args()?;
@@ -438,6 +460,7 @@ impl Parser {
                 expr = Expr::MethodCall {
                     receiver: Box::new(expr),
                     method: field,
+                    type_args,
                     args,
                     span: Some(span),
                 };
@@ -541,6 +564,22 @@ impl Parser {
                 self.advance();
                 Ok(Expr::Number(n))
             }
+            Token::Int(n) => {
+                self.advance();
+                Ok(Expr::Int(n))
+            }
+            Token::True => {
+                self.advance();
+                Ok(Expr::Bool(true))
+            }
+            Token::False => {
+                self.advance();
+                Ok(Expr::Bool(false))
+            }
+            Token::Null => {
+                self.advance();
+                Ok(Expr::Null)
+            }
             Token::StringLiteral(s) => {
                 self.advance();
                 Ok(Expr::String(s))
@@ -639,6 +678,7 @@ impl Parser {
         match (&self.tokens[self.pos].token, tok) {
             (Token::Ident(a), Token::Ident(b)) => a == b,
             (Token::Number(a), Token::Number(b)) => (a - b).abs() < f64::EPSILON,
+            (Token::Int(a), Token::Int(b)) => a == b,
             (Token::Op(a), Token::Op(b)) => a == b,
                     (Token::StringLiteral(a), Token::StringLiteral(b)) => a == b,
             (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b)
@@ -671,6 +711,9 @@ impl Parser {
                         | (Token::Colon, Token::Colon)
                         | (Token::Dot, Token::Dot)
                         | (Token::At, Token::At)
+                        | (Token::True, Token::True)
+                        | (Token::False, Token::False)
+                        | (Token::Null, Token::Null)
                 ),
         }
     }
@@ -818,5 +861,29 @@ class Get {
         assert_eq!(class.decorators.len(), 1);
         assert!(class.decorators[0].paren);
         assert_eq!(class.decorators[0].name, "decorator");
+    }
+
+    #[test]
+    fn parse_struct_list_and_map_fields() {
+        let src = r#"struct Row {
+  id: int;
+  tags?: List<string>;
+  meta?: Map<string, string>;
+}"#;
+        let file = parse_source_file(src).expect("parse");
+        let decl = match file.decl {
+            FileDecl::Struct(s) => s,
+            _ => panic!("expected struct"),
+        };
+        assert_eq!(decl.name, "Row");
+        assert_eq!(decl.fields.len(), 3);
+        assert_eq!(decl.fields[1].type_name, "List");
+        assert_eq!(decl.fields[1].type_args, vec!["string"]);
+        assert!(decl.fields[1].nullable);
+        assert_eq!(decl.fields[2].type_name, "Map");
+        assert_eq!(
+            decl.fields[2].type_args,
+            vec!["string", "string"]
+        );
     }
 }

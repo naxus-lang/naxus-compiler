@@ -10,7 +10,7 @@ use naxus_syntax::synthetic_http_handle_method;
 use naxus_syntax::layout::arena_layout;
 use naxus_syntax::{
     entry_run_return_type, extern_param_types, extern_return_type, infer_method_return,
-    method_param_types, method_return_type, ValType,
+    method_param_types, method_return_type, struct_field_decl_type, ValType,
 };
 use naxus_syntax::HTTP_RESPONSE_STRUCT;
 
@@ -25,6 +25,7 @@ pub enum DiStorage {
 
 pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, String> {
     let di = resolve(program)?;
+    let json_structs = crate::json_ir::collect_json_decode_structs(program);
 
     let mut out = String::from("; ModuleID = 'naxus'\nsource_filename = \"naxus\"\n\n");
     out.push_str("declare ptr @malloc(i64)\n");
@@ -43,6 +44,21 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
     out.push_str("declare double @naxus_map_set_point(ptr, ptr, ptr)\n");
     out.push_str("declare double @naxus_map_get_point_into(ptr, ptr, ptr)\n");
     out.push_str("declare double @naxus_string_eq(ptr, ptr)\n");
+    out.push_str("declare ptr @naxus_json_parse(ptr)\n");
+    out.push_str("declare void @naxus_json_free(ptr)\n");
+    out.push_str("declare i32 @naxus_json_object_unknown_key(ptr, ptr, i64)\n");
+    out.push_str("declare ptr @naxus_json_object_field(ptr, ptr)\n");
+    out.push_str("declare i32 @naxus_json_value_kind(ptr)\n");
+    out.push_str("declare double @naxus_json_value_as_number(ptr)\n");
+    out.push_str("declare i32 @naxus_json_value_as_bool(ptr)\n");
+    out.push_str("declare ptr @naxus_json_value_as_cstr(ptr)\n");
+    out.push_str("declare ptr @naxus_json_value_as_object(ptr)\n");
+    out.push_str("declare ptr @naxus_json_value_as_array(ptr)\n");
+    out.push_str("declare i32 @naxus_json_fill_list_string(ptr, ptr)\n");
+    out.push_str("declare i32 @naxus_json_fill_map_string(ptr, ptr)\n");
+    out.push_str("declare ptr @naxus_list_string_new()\n");
+    out.push_str("declare ptr @naxus_string_from_cstr(ptr)\n");
+    out.push_str("declare i64 @strlen(ptr)\n");
 
     let mut string_literals: Vec<String> = Vec::new();
 
@@ -58,6 +74,10 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
 
     emit_class_types(&mut out, &di)?;
     emit_struct_types(&mut out, &di)?;
+    if !json_structs.is_empty() {
+        crate::json_ir::emit_json_decode_functions(&mut out, &di, &json_structs)?;
+        out.push('\n');
+    }
     if di.structs.contains_key(HTTP_RESPONSE_STRUCT) {
         out.push_str("@naxus.http.response.scratch = private global %HttpResponse zeroinitializer\n\n");
     }
@@ -93,11 +113,10 @@ fn emit_struct_types(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
     for name in names {
         let st = di.structs.get(name).expect("validated");
         out.push_str(&format!("{} = type {{ ", type_name(name)));
-        let fields: Vec<&str> = st
-            .fields
-            .iter()
-            .map(|f| llvm_struct_field_type(&f.type_name))
-            .collect();
+        let mut fields: Vec<String> = Vec::new();
+        for f in &st.fields {
+            fields.extend(llvm_slots_for_field(f, di));
+        }
         out.push_str(&fields.join(", "));
         out.push_str(" }\n");
     }
@@ -107,30 +126,68 @@ fn emit_struct_types(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
 fn llvm_struct_field_type(type_name: &str) -> &'static str {
     match type_name {
         "double" => "double",
+        "int" => "i64",
+        "boolean" => "i8",
         "string" => "ptr",
         _ => "ptr",
     }
 }
 
-fn struct_field_val_type(decl: &StructDecl, field: &str) -> Result<ValType, String> {
-    let f = decl
+fn llvm_slots_for_field(f: &naxus_syntax::ast::StructField, di: &ResolvedDi) -> Vec<String> {
+    if f.type_name == "List" || f.type_name == "Map" {
+        if f.nullable {
+            return vec!["i8".to_string(), "ptr".to_string()];
+        }
+        return vec!["ptr".to_string()];
+    }
+    if f.nullable && f.type_name == "string" {
+        return vec!["ptr".to_string()];
+    }
+    if f.nullable {
+        let mut inner = llvm_slots_for_type_name(&f.type_name, di);
+        inner.insert(0, "i8".to_string());
+        return inner;
+    }
+    llvm_slots_for_type_name(&f.type_name, di)
+}
+
+fn llvm_slots_for_type_name(type_name: &str, di: &ResolvedDi) -> Vec<String> {
+    if let Some(st) = di.structs.get(type_name) {
+        let mut slots = Vec::new();
+        for f in &st.fields {
+            slots.extend(llvm_slots_for_field(f, di));
+        }
+        return slots;
+    }
+    vec![llvm_struct_field_type(type_name).to_string()]
+}
+
+fn struct_field_val_type(di: &ResolvedDi, struct_name: &str, field: &str) -> Result<ValType, String> {
+    let st = di
+        .structs
+        .get(struct_name)
+        .ok_or_else(|| format!("struct が見つかりません: {struct_name}"))?;
+    let f = st
         .fields
         .iter()
         .find(|f| f.name == field)
         .ok_or_else(|| format!("未知のフィールドです: {field}"))?;
-    match f.type_name.as_str() {
-        "double" => Ok(ValType::Double),
-        "string" => Ok(ValType::String),
-        other => Err(format!("未対応のフィールド型です: {other}")),
-    }
+    struct_field_decl_type(f, di).map_err(|d| d.to_string())
 }
 
-fn struct_field_index(decl: &StructDecl, field: &str) -> Result<u32, String> {
-    decl.fields
-        .iter()
-        .position(|f| f.name == field)
-        .map(|i| i as u32)
-        .ok_or_else(|| format!("未知のフィールドです: {field}"))
+fn llvm_field_begin_index(decl: &StructDecl, field: &str, di: &ResolvedDi) -> Result<u32, String> {
+    let mut idx = 0u32;
+    for f in &decl.fields {
+        if f.name == field {
+            return Ok(idx);
+        }
+        idx += llvm_slots_for_field(f, di).len() as u32;
+    }
+    Err(format!("未知のフィールドです: {field}"))
+}
+
+fn struct_field_index(decl: &StructDecl, field: &str, di: &ResolvedDi) -> Result<u32, String> {
+    llvm_field_begin_index(decl, field, di)
 }
 
 fn emit_class_types(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
@@ -146,10 +203,27 @@ fn emit_class_types(out: &mut String, di: &ResolvedDi) -> Result<(), String> {
             out.push_str(&format!("{} = type {{ {fields} }}\n", type_name(name)));
         }
     }
-    if di.classes.contains_key("Map") && !di.providers.iter().any(|n| n == "Map") {
+    if program_needs_map_opaque(di) {
         out.push_str("%Map = type { }\n");
     }
     Ok(())
+}
+
+fn program_needs_map_opaque(di: &ResolvedDi) -> bool {
+    if di.providers.iter().any(|n| n == "Map") {
+        return false;
+    }
+    if di.classes.contains_key("Map") {
+        return true;
+    }
+    for st in di.structs.values() {
+        for f in &st.fields {
+            if f.type_name == "Map" {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn emit_class_methods(
@@ -262,10 +336,35 @@ fn emit_class_method(
             .ok_or_else(|| format!("内部エラー: 仮引数型がありません: {}", p.name))?;
         match ty {
             ValType::Double => s.push_str(&format!(", double %{}", p.name)),
+            ValType::Int => s.push_str(&format!(", i64 %{}", p.name)),
+            ValType::Bool => s.push_str(&format!(", i8 %{}", p.name)),
             ValType::Struct(_) => s.push_str(&format!(", ptr %{}", p.name)),
-            ValType::String | ValType::Native | ValType::MapInstance { .. } => {
+            ValType::String | ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
                 s.push_str(&format!(", ptr %{}", p.name))
             }
+            ValType::Nullable(inner) if matches!(inner.as_ref(), ValType::String) => {
+                s.push_str(&format!(", ptr %{}", p.name));
+            }
+            ValType::Nullable(inner) => match inner.as_ref() {
+                ValType::Int => {
+                    s.push_str(&format!(", i8 %{}_tag, i64 %{}", p.name, p.name));
+                }
+                ValType::Double => {
+                    s.push_str(&format!(", i8 %{}_tag, double %{}", p.name, p.name));
+                }
+                ValType::Bool => {
+                    s.push_str(&format!(", i8 %{}_tag, i8 %{}", p.name, p.name));
+                }
+                ValType::ListInstance { .. } | ValType::MapInstance { .. } => {
+                    s.push_str(&format!(", i8 %{}_tag, ptr %{}", p.name, p.name));
+                }
+                _ => {
+                    return Err(format!(
+                        "メソッド仮引数の nullable 型はプリミティブのみです: {}",
+                        p.name
+                    ));
+                }
+            },
         }
     }
     s.push_str(") {\n");
@@ -348,11 +447,17 @@ fn emit_inits_and_run(
             s.push_str("  call void @naxus_print_string(ptr %ret_s)\n");
             s.push_str("  %ret = fadd double 0.0, 0.0\n");
         }
+        ValType::Int | ValType::Bool => {
+            return Err("App.run() の戻りは double または string である必要があります".to_string());
+        }
         ValType::Struct(_) => {
             return Err("App.run() の戻りに struct は使えません（MVP）".to_string());
         }
-        ValType::Native | ValType::MapInstance { .. } => {
-            return Err("App.run() の戻りに native / Map は使えません".to_string());
+        ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
+            return Err("App.run() の戻りに native / Map / List は使えません".to_string());
+        }
+        ValType::Nullable(_) => {
+            return Err("App.run() の戻りは double または string である必要があります".to_string());
         }
     }
     Ok(())
@@ -565,10 +670,28 @@ impl<'a> FnEmit<'a> {
     }
 
     fn declare_local(&mut self, name: &str, init: Option<&Expr>) -> Result<(), String> {
-        if let Some(Expr::New { .. }) = init {
-            let (v, ty) = self.emit_expr(init.as_ref().unwrap())?;
-            self.local_allocas.insert(name.to_string(), (v, ty));
-            return Ok(());
+        if let Some(init_expr) = init {
+            if let Expr::New { .. } = init_expr {
+                let (v, ty) = self.emit_expr(init_expr)?;
+                self.local_allocas.insert(name.to_string(), (v, ty));
+                return Ok(());
+            }
+            if let Expr::MethodCall {
+                receiver,
+                method,
+                type_args,
+                ..
+            } = init_expr
+            {
+                if matches!(receiver.as_ref(), Expr::Variable { name, .. } if name == "Json")
+                    && method == "decode"
+                    && type_args.len() == 1
+                {
+                    let (v, ty) = self.emit_expr(init_expr)?;
+                    self.local_allocas.insert(name.to_string(), (v, ty));
+                    return Ok(());
+                }
+            }
         }
         let ty = if let Some(init_expr) = init {
             self.emit_expr(init_expr)?.1
@@ -580,6 +703,14 @@ impl<'a> FnEmit<'a> {
             ValType::Double => {
                 self.entry_allocas
                     .push(format!("  {ptr} = alloca double, align 8"));
+            }
+            ValType::Int => {
+                self.entry_allocas
+                    .push(format!("  {ptr} = alloca i64, align 8"));
+            }
+            ValType::Bool => {
+                self.entry_allocas
+                    .push(format!("  {ptr} = alloca i8, align 1"));
             }
             ValType::String => {
                 self.entry_allocas
@@ -598,6 +729,12 @@ impl<'a> FnEmit<'a> {
             ValType::MapInstance { .. } => {
                 return Err("内部エラー: Map は new Map<…> { … } で初期化してください".to_string());
             }
+            ValType::ListInstance { .. } => {
+                return Err("内部エラー: List は Json.decode 等で初期化してください".to_string());
+            }
+            ValType::Nullable(_) => {
+                return Err("let に nullable 型は使えません（MVP は struct フィールドのみ）".to_string());
+            }
         }
         self.local_allocas
             .insert(name.to_string(), (ptr.clone(), ty.clone()));
@@ -613,6 +750,12 @@ impl<'a> FnEmit<'a> {
             ValType::Double => {
                 self.emit_line(format!("  store double {val}, ptr {ptr}, align 8"));
             }
+            ValType::Int => {
+                self.emit_line(format!("  store i64 {val}, ptr {ptr}, align 8"));
+            }
+            ValType::Bool => {
+                self.emit_line(format!("  store i8 {val}, ptr {ptr}, align 1"));
+            }
             ValType::String => {
                 let dup = self.fresh_tmp();
                 self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {val})"));
@@ -621,52 +764,204 @@ impl<'a> FnEmit<'a> {
             ValType::Struct(struct_name) => {
                 self.emit_struct_copy(ptr, val, &struct_name)?;
             }
-            ValType::Native | ValType::MapInstance { .. } => {
+            ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
                 self.emit_line(format!("  store ptr {val}, ptr {ptr}, align 8"));
+            }
+            ValType::Nullable(_) => {
+                return Err("nullable への代入は MVP 未対応です".to_string());
             }
         }
         Ok(())
     }
 
     fn emit_struct_copy(&mut self, dest: &str, src: &str, struct_name: &str) -> Result<(), String> {
-        let di = self
+        self.emit_copy_struct_all_fields(dest, src, struct_name)
+    }
+
+    fn emit_copy_struct_all_fields(
+        &mut self,
+        dest: &str,
+        src: &str,
+        struct_name: &str,
+    ) -> Result<(), String> {
+        let di = (*self
             .di
             .as_ref()
-            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
-        let decl = di
+            .ok_or_else(|| "内部エラー: DI がありません".to_string())?)
+        .clone();
+        let field_decls = di
             .structs
             .get(struct_name)
-            .ok_or_else(|| format!("struct が見つかりません: {struct_name}"))?;
-        for (i, field) in decl.fields.iter().enumerate() {
-            let src_gep = self.fresh_tmp();
-            self.emit_line(format!(
-                "  {src_gep} = getelementptr {}, ptr {src}, i32 0, i32 {i}",
-                type_name(struct_name)
-            ));
-            let dest_gep = self.fresh_tmp();
-            self.emit_line(format!(
-                "  {dest_gep} = getelementptr {}, ptr {dest}, i32 0, i32 {i}",
-                type_name(struct_name)
-            ));
-            match field.type_name.as_str() {
-                "double" => {
-                    let v = self.fresh_tmp();
-                    self.emit_line(format!(
-                        "  {v} = load double, ptr {src_gep}, align 8"
-                    ));
-                    self.emit_line(format!(
-                        "  store double {v}, ptr {dest_gep}, align 8"
-                    ));
-                }
-                "string" => {
-                    let v = self.fresh_tmp();
-                    self.emit_line(format!("  {v} = load ptr, ptr {src_gep}, align 8"));
-                    let dup = self.fresh_tmp();
-                    self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {v})"));
-                    self.emit_line(format!("  store ptr {dup}, ptr {dest_gep}, align 8"));
-                }
-                other => return Err(format!("未対応のフィールド型です: {other}")),
+            .ok_or_else(|| format!("struct が見つかりません: {struct_name}"))?
+            .fields
+            .clone();
+        let mut slot: u32 = 0;
+        for field_decl in field_decls {
+            let slot_start = slot;
+            slot += llvm_slots_for_field(&field_decl, &di).len() as u32;
+            if field_decl.nullable && field_decl.type_name == "string" {
+                self.copy_ptr_slot(struct_name, src, dest, slot_start)?;
+            } else if field_decl.nullable {
+                self.copy_nullable_non_string_slot(
+                    struct_name,
+                    src,
+                    dest,
+                    slot_start,
+                    &field_decl.type_name,
+                )?;
+            } else if field_decl.type_name == "List" || field_decl.type_name == "Map" {
+                self.copy_ptr_slot_no_dup(struct_name, src, dest, slot_start)?;
+            } else if di.structs.contains_key(&field_decl.type_name) {
+                self.copy_embedded_struct(&di, struct_name, src, dest, slot_start, &field_decl.type_name)?;
+            } else {
+                self.copy_primitive_slot(
+                    struct_name,
+                    src,
+                    dest,
+                    slot_start,
+                    &field_decl.type_name,
+                    field_decl.type_name == "string",
+                )?;
             }
+        }
+        Ok(())
+    }
+
+    fn copy_ptr_slot(
+        &mut self,
+        st_name: &str,
+        src: &str,
+        dest: &str,
+        slot: u32,
+    ) -> Result<(), String> {
+        let src_gep = self.struct_field_gep(st_name, src, slot);
+        let dest_gep = self.struct_field_gep(st_name, dest, slot);
+        let v = self.fresh_tmp();
+        self.emit_line(format!("  {v} = load ptr, ptr {src_gep}, align 8"));
+        let dup = self.fresh_tmp();
+        self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {v})"));
+        self.emit_line(format!("  store ptr {dup}, ptr {dest_gep}, align 8"));
+        Ok(())
+    }
+
+    fn copy_ptr_slot_no_dup(
+        &mut self,
+        st_name: &str,
+        src: &str,
+        dest: &str,
+        slot: u32,
+    ) -> Result<(), String> {
+        let src_gep = self.struct_field_gep(st_name, src, slot);
+        let dest_gep = self.struct_field_gep(st_name, dest, slot);
+        let v = self.fresh_tmp();
+        self.emit_line(format!("  {v} = load ptr, ptr {src_gep}, align 8"));
+        self.emit_line(format!("  store ptr {v}, ptr {dest_gep}, align 8"));
+        Ok(())
+    }
+
+    fn copy_primitive_slot(
+        &mut self,
+        st_name: &str,
+        src: &str,
+        dest: &str,
+        slot: u32,
+        type_name: &str,
+        dup_string: bool,
+    ) -> Result<(), String> {
+        let src_gep = self.struct_field_gep(st_name, src, slot);
+        let dest_gep = self.struct_field_gep(st_name, dest, slot);
+        match type_name {
+            "double" => {
+                let v = self.fresh_tmp();
+                self.emit_line(format!("  {v} = load double, ptr {src_gep}, align 8"));
+                self.emit_line(format!("  store double {v}, ptr {dest_gep}, align 8"));
+            }
+            "int" => {
+                let v = self.fresh_tmp();
+                self.emit_line(format!("  {v} = load i64, ptr {src_gep}, align 8"));
+                self.emit_line(format!("  store i64 {v}, ptr {dest_gep}, align 8"));
+            }
+            "boolean" => {
+                let v = self.fresh_tmp();
+                self.emit_line(format!("  {v} = load i8, ptr {src_gep}, align 1"));
+                self.emit_line(format!("  store i8 {v}, ptr {dest_gep}, align 1"));
+            }
+            "string" if dup_string => {
+                self.copy_ptr_slot(st_name, src, dest, slot)?;
+                return Ok(());
+            }
+            other => return Err(format!("未対応のフィールド型です: {other}")),
+        }
+        Ok(())
+    }
+
+    fn copy_embedded_struct(
+        &mut self,
+        di: &ResolvedDi,
+        parent: &str,
+        src: &str,
+        dest: &str,
+        slot_start: u32,
+        nested_name: &str,
+    ) -> Result<(), String> {
+        let nested = di
+            .structs
+            .get(nested_name)
+            .ok_or_else(|| format!("struct が見つかりません: {nested_name}"))?;
+        let mut sub = slot_start;
+        for nf in &nested.fields {
+            let sub_start = sub;
+            sub += llvm_slots_for_field(nf, di).len() as u32;
+            if nf.nullable && nf.type_name == "string" {
+                self.copy_ptr_slot(parent, src, dest, sub_start)?;
+            } else if nf.nullable {
+                self.copy_nullable_non_string_slot(parent, src, dest, sub_start, &nf.type_name)?;
+            } else if di.structs.contains_key(&nf.type_name) {
+                self.copy_embedded_struct(di, parent, src, dest, sub_start, &nf.type_name)?;
+            } else {
+                self.copy_primitive_slot(parent, src, dest, sub_start, &nf.type_name, nf.type_name == "string")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_nullable_non_string_slot(
+        &mut self,
+        st_name: &str,
+        src: &str,
+        dest: &str,
+        slot_start: u32,
+        type_name: &str,
+    ) -> Result<(), String> {
+        let tag_src = self.struct_field_gep(st_name, src, slot_start);
+        let tag_dst = self.struct_field_gep(st_name, dest, slot_start);
+        let tag = self.fresh_tmp();
+        self.emit_line(format!("  {tag} = load i8, ptr {tag_src}, align 1"));
+        self.emit_line(format!("  store i8 {tag}, ptr {tag_dst}, align 1"));
+        let val_src = self.struct_field_gep(st_name, src, slot_start + 1);
+        let val_dst = self.struct_field_gep(st_name, dest, slot_start + 1);
+        match type_name {
+            "double" => {
+                let v = self.fresh_tmp();
+                self.emit_line(format!("  {v} = load double, ptr {val_src}, align 8"));
+                self.emit_line(format!("  store double {v}, ptr {val_dst}, align 8"));
+            }
+            "int" => {
+                let v = self.fresh_tmp();
+                self.emit_line(format!("  {v} = load i64, ptr {val_src}, align 8"));
+                self.emit_line(format!("  store i64 {v}, ptr {val_dst}, align 8"));
+            }
+            "boolean" => {
+                let v = self.fresh_tmp();
+                self.emit_line(format!("  {v} = load i8, ptr {val_src}, align 1"));
+                self.emit_line(format!("  store i8 {v}, ptr {val_dst}, align 1"));
+            }
+            "List" | "Map" => {
+                let v = self.fresh_tmp();
+                self.emit_line(format!("  {v} = load ptr, ptr {val_src}, align 8"));
+                self.emit_line(format!("  store ptr {v}, ptr {val_dst}, align 8"));
+            }
+            other => return Err(format!("未対応の nullable 型です: {other}")),
         }
         Ok(())
     }
@@ -677,10 +972,22 @@ impl<'a> FnEmit<'a> {
             ValType::Double => {
                 self.emit_line(format!("  {tmp} = load double, ptr {ptr}, align 8"));
             }
-            ValType::String | ValType::Native | ValType::MapInstance { .. } => {
+            ValType::Int => {
+                self.emit_line(format!("  {tmp} = load i64, ptr {ptr}, align 8"));
+            }
+            ValType::Bool => {
+                self.emit_line(format!("  {tmp} = load i8, ptr {ptr}, align 1"));
+            }
+            ValType::String | ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
                 self.emit_line(format!("  {tmp} = load ptr, ptr {ptr}, align 8"));
             }
             ValType::Struct(_) => {
+                return ptr.to_string();
+            }
+            ValType::Nullable(inner) if matches!(inner.as_ref(), ValType::String) => {
+                self.emit_line(format!("  {tmp} = load ptr, ptr {ptr}, align 8"));
+            }
+            ValType::Nullable(_) => {
                 return ptr.to_string();
             }
         }
@@ -745,12 +1052,7 @@ impl<'a> FnEmit<'a> {
         then_branch: &Block,
         else_branch: Option<&Block>,
     ) -> Result<Option<String>, String> {
-        let (cond_v, _) = self.emit_expr(cond)?;
-        let cmp = self.fresh_tmp();
-        self.emit_line(format!(
-            "  {cmp} = fcmp one double {cond_v}, {}",
-            format_float(0.0)
-        ));
+        let cmp = self.emit_condition_i1(cond)?;
         let then_label = self.fresh_label("then");
         let else_label = self.fresh_label("else");
         let merge_label = self.fresh_label("ifcont");
@@ -800,12 +1102,7 @@ impl<'a> FnEmit<'a> {
         self.emit_line(format!("  br label %{header}"));
         self.start_block(header.clone());
         if let Some(c) = cond {
-            let (cv, _) = self.emit_expr(c)?;
-            let cmp = self.fresh_tmp();
-            self.emit_line(format!(
-                "  {cmp} = fcmp one double {cv}, {}",
-                format_float(0.0)
-            ));
+            let cmp = self.emit_condition_i1(c)?;
             self.emit_line(format!(
                 "  br i1 {cmp}, label %{body_label}, label %{exit_label}"
             ));
@@ -880,16 +1177,20 @@ impl<'a> FnEmit<'a> {
         struct_ptr: &str,
         field: &str,
     ) -> Result<(String, ValType), String> {
-        let di = self
-            .di
-            .as_ref()
-            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
-        let decl = di
-            .structs
-            .get(struct_name)
-            .ok_or_else(|| format!("struct が見つかりません: {struct_name}"))?;
-        let idx = struct_field_index(decl, field)?;
-        let fty = struct_field_val_type(decl, field)?;
+        let (idx, fty) = {
+            let di = self
+                .di
+                .as_ref()
+                .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
+            let decl = di
+                .structs
+                .get(struct_name)
+                .ok_or_else(|| format!("struct が見つかりません: {struct_name}"))?;
+            let idx = struct_field_index(decl, field, di)?;
+            let fty = struct_field_val_type(di, struct_name, field)?;
+            (idx, fty)
+        };
+        let ret_ty = fty.clone();
         let gep = self.fresh_tmp();
         self.emit_line(format!(
             "  {gep} = getelementptr {}, ptr {struct_ptr}, i32 0, i32 {idx}",
@@ -902,17 +1203,73 @@ impl<'a> FnEmit<'a> {
                     "  {loaded} = load double, ptr {gep}, align 8"
                 ));
             }
+            ValType::Int => {
+                self.emit_line(format!("  {loaded} = load i64, ptr {gep}, align 8"));
+            }
+            ValType::Bool => {
+                self.emit_line(format!("  {loaded} = load i8, ptr {gep}, align 1"));
+            }
             ValType::String => {
                 self.emit_line(format!("  {loaded} = load ptr, ptr {gep}, align 8"));
             }
-            ValType::Struct(_) => {
-                return Err("struct の入れ子フィールドは未対応です".to_string());
+            ValType::Struct(name) => {
+                return Ok((gep, ValType::Struct(name)));
             }
-            ValType::Native | ValType::MapInstance { .. } => {
-                return Err("struct フィールドに native / Map は使えません".to_string());
+            ValType::ListInstance { .. } | ValType::MapInstance { .. } => {
+                self.emit_line(format!("  {loaded} = load ptr, ptr {gep}, align 8"));
             }
+            ValType::Native => {
+                return Err("struct フィールドに native は使えません".to_string());
+            }
+            ValType::Nullable(inner) if matches!(inner.as_ref(), ValType::String) => {
+                self.emit_line(format!("  {loaded} = load ptr, ptr {gep}, align 8"));
+            }
+            ValType::Nullable(inner) => match inner.as_ref() {
+                ValType::Int => {
+                    let val_gep = self.fresh_tmp();
+                    self.emit_line(format!(
+                        "  {val_gep} = getelementptr {}, ptr {struct_ptr}, i32 0, i32 {}",
+                        type_name(struct_name),
+                        idx + 1
+                    ));
+                    self.emit_line(format!("  {loaded} = load i64, ptr {val_gep}, align 8"));
+                }
+                ValType::Double => {
+                    let val_gep = self.fresh_tmp();
+                    self.emit_line(format!(
+                        "  {val_gep} = getelementptr {}, ptr {struct_ptr}, i32 0, i32 {}",
+                        type_name(struct_name),
+                        idx + 1
+                    ));
+                    self.emit_line(format!("  {loaded} = load double, ptr {val_gep}, align 8"));
+                }
+                ValType::Bool => {
+                    let val_gep = self.fresh_tmp();
+                    self.emit_line(format!(
+                        "  {val_gep} = getelementptr {}, ptr {struct_ptr}, i32 0, i32 {}",
+                        type_name(struct_name),
+                        idx + 1
+                    ));
+                    self.emit_line(format!("  {loaded} = load i8, ptr {val_gep}, align 1"));
+                }
+                ValType::Struct(_) => {
+                    return Err("nullable struct フィールドの読み取りは未対応です".to_string());
+                }
+                ValType::ListInstance { .. } | ValType::MapInstance { .. } => {
+                    let val_gep = self.fresh_tmp();
+                    self.emit_line(format!(
+                        "  {val_gep} = getelementptr {}, ptr {struct_ptr}, i32 0, i32 {}",
+                        type_name(struct_name),
+                        idx + 1
+                    ));
+                    self.emit_line(format!("  {loaded} = load ptr, ptr {val_gep}, align 8"));
+                }
+                _ => {
+                    return Err("nullable フィールドの読み取りは未対応です".to_string());
+                }
+            },
         }
-        Ok((loaded, fty))
+        Ok((loaded, ret_ty))
     }
 
     fn emit_copy_struct_fields_to_global(
@@ -921,42 +1278,7 @@ impl<'a> FnEmit<'a> {
         struct_name: &str,
         global: &str,
     ) -> Result<(), String> {
-        let di = self
-            .di
-            .as_ref()
-            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
-        let decl = di
-            .structs
-            .get(struct_name)
-            .ok_or_else(|| format!("struct が見つかりません: {struct_name}"))?;
-        for (i, field_decl) in decl.fields.iter().enumerate() {
-            let src_gep = self.fresh_tmp();
-            self.emit_line(format!(
-                "  {src_gep} = getelementptr {}, ptr {src}, i32 0, i32 {i}",
-                type_name(struct_name)
-            ));
-            let dst_gep = self.fresh_tmp();
-            self.emit_line(format!(
-                "  {dst_gep} = getelementptr {}, ptr {global}, i32 0, i32 {i}",
-                type_name(struct_name)
-            ));
-            match field_decl.type_name.as_str() {
-                "double" => {
-                    let v = self.fresh_tmp();
-                    self.emit_line(format!("  {v} = load double, ptr {src_gep}, align 8"));
-                    self.emit_line(format!("  store double {v}, ptr {dst_gep}, align 8"));
-                }
-                "string" => {
-                    let v = self.fresh_tmp();
-                    self.emit_line(format!("  {v} = load ptr, ptr {src_gep}, align 8"));
-                    let dup = self.fresh_tmp();
-                    self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {v})"));
-                    self.emit_line(format!("  store ptr {dup}, ptr {dst_gep}, align 8"));
-                }
-                other => return Err(format!("コピー未対応のフィールド型です: {other}")),
-            }
-        }
-        Ok(())
+        self.emit_copy_struct_all_fields(global, src, struct_name)
     }
 
     fn emit_struct_lit(
@@ -964,48 +1286,174 @@ impl<'a> FnEmit<'a> {
         st_name: &str,
         fields: &[(String, Expr)],
     ) -> Result<(String, ValType), String> {
-        let di = self
+        let di = (*self
             .di
             .as_ref()
-            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
-        let decl = di
+            .ok_or_else(|| "内部エラー: DI がありません".to_string())?)
+        .clone();
+        let field_decls = di
             .structs
             .get(st_name)
-            .ok_or_else(|| format!("struct が見つかりません: {st_name}"))?;
+            .ok_or_else(|| format!("struct が見つかりません: {st_name}"))?
+            .fields
+            .clone();
         let tmp = self.fresh_tmp();
         self.entry_allocas.push(format!(
             "  {tmp} = alloca {}, align 8",
             type_name(st_name)
         ));
-        for (i, field_decl) in decl.fields.iter().enumerate() {
-            let (_, expr) = fields
-                .iter()
-                .find(|(n, _)| n == &field_decl.name)
-                .ok_or_else(|| format!("struct リテラルにフィールド {} がありません", field_decl.name))?;
-            let (v, val_ty) = self.emit_expr(expr)?;
-            let gep = self.fresh_tmp();
-            self.emit_line(format!(
-                "  {gep} = getelementptr {}, ptr {tmp}, i32 0, i32 {i}",
-                type_name(st_name)
-            ));
-            match val_ty {
-                ValType::Double => {
-                    self.emit_line(format!("  store double {v}, ptr {gep}, align 8"));
+        let mut slot: u32 = 0;
+        for field_decl in &field_decls {
+            let slot_start = slot;
+            let slot_count = llvm_slots_for_field(field_decl, &di).len() as u32;
+            slot += slot_count;
+
+            let entry = fields.iter().find(|(n, _)| n == &field_decl.name);
+            let write_null = match entry {
+                None => {
+                    if !field_decl.nullable {
+                        return Err(format!(
+                            "struct リテラルにフィールド {} がありません",
+                            field_decl.name
+                        ));
+                    }
+                    true
                 }
-                ValType::String => {
-                    let dup = self.fresh_tmp();
-                    self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {v})"));
-                    self.emit_line(format!("  store ptr {dup}, ptr {gep}, align 8"));
+                Some((_, Expr::Null)) => {
+                    if !field_decl.nullable {
+                        return Err(format!(
+                            "struct リテラル: {} に null は使えません",
+                            field_decl.name
+                        ));
+                    }
+                    true
                 }
-                ValType::Struct(_) => {
-                    return Err("struct リテラルに struct フィールドは未対応です".to_string());
+                Some((_, expr)) => {
+                    let (v, val_ty) = self.emit_expr(expr)?;
+                    self.store_struct_field_value(
+                        st_name,
+                        &tmp,
+                        slot_start,
+                        field_decl,
+                        &v,
+                        &val_ty,
+                    )?;
+                    false
                 }
-                ValType::Native | ValType::MapInstance { .. } => {
-                    return Err("struct リテラルに native / Map フィールドは未対応です".to_string());
-                }
+            };
+            if write_null {
+                self.store_struct_field_null(st_name, &tmp, slot_start, field_decl)?;
             }
         }
         Ok((tmp, ValType::Struct(st_name.to_string())))
+    }
+
+    fn struct_field_gep(&mut self, st_name: &str, base: &str, slot: u32) -> String {
+        let gep = self.fresh_tmp();
+        self.emit_line(format!(
+            "  {gep} = getelementptr {}, ptr {base}, i32 0, i32 {slot}",
+            type_name(st_name)
+        ));
+        gep
+    }
+
+    fn store_struct_field_null(
+        &mut self,
+        st_name: &str,
+        base: &str,
+        slot_start: u32,
+        field: &naxus_syntax::ast::StructField,
+    ) -> Result<(), String> {
+        if field.nullable && field.type_name == "string" {
+            let gep = self.struct_field_gep(st_name, base, slot_start);
+            self.emit_line(format!("  store ptr null, ptr {gep}, align 8"));
+            return Ok(());
+        }
+        if field.nullable {
+            let gep_tag = self.struct_field_gep(st_name, base, slot_start);
+            self.emit_line(format!("  store i8 0, ptr {gep_tag}, align 1"));
+            let gep_val = self.struct_field_gep(st_name, base, slot_start + 1);
+            match field.type_name.as_str() {
+                "int" => self.emit_line(format!("  store i64 0, ptr {gep_val}, align 8")),
+                "double" => self.emit_line(format!("  store double 0.0, ptr {gep_val}, align 8")),
+                "boolean" => self.emit_line(format!("  store i8 0, ptr {gep_val}, align 1")),
+                "List" | "Map" => {
+                    self.emit_line(format!("  store ptr null, ptr {gep_val}, align 8"));
+                }
+                other => return Err(format!("未対応の nullable 型です: {other}")),
+            }
+            return Ok(());
+        }
+        Err("内部エラー: 非 nullable フィールドに null を書こうとしました".to_string())
+    }
+
+    fn store_struct_field_value(
+        &mut self,
+        st_name: &str,
+        base: &str,
+        slot_start: u32,
+        field: &naxus_syntax::ast::StructField,
+        v: &str,
+        val_ty: &ValType,
+    ) -> Result<(), String> {
+        if field.nullable && field.type_name == "string" {
+            if *val_ty != ValType::String {
+                return Err("nullable string フィールドの型が一致しません".to_string());
+            }
+            let gep = self.struct_field_gep(st_name, base, slot_start);
+            let dup = self.fresh_tmp();
+            self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {v})"));
+            self.emit_line(format!("  store ptr {dup}, ptr {gep}, align 8"));
+            return Ok(());
+        }
+        if field.nullable {
+            let gep_tag = self.struct_field_gep(st_name, base, slot_start);
+            self.emit_line(format!("  store i8 1, ptr {gep_tag}, align 1"));
+            let gep_val = self.struct_field_gep(st_name, base, slot_start + 1);
+            match val_ty {
+                ValType::Int => {
+                    self.emit_line(format!("  store i64 {v}, ptr {gep_val}, align 8"));
+                }
+                ValType::Double => {
+                    self.emit_line(format!("  store double {v}, ptr {gep_val}, align 8"));
+                }
+                ValType::Bool => {
+                    self.emit_line(format!("  store i8 {v}, ptr {gep_val}, align 1"));
+                }
+                ValType::ListInstance { .. } | ValType::MapInstance { .. } => {
+                    self.emit_line(format!("  store ptr {v}, ptr {gep_val}, align 8"));
+                }
+                _ => return Err("nullable フィールドの型が一致しません".to_string()),
+            }
+            return Ok(());
+        }
+        let gep = self.struct_field_gep(st_name, base, slot_start);
+        match val_ty {
+            ValType::Double => {
+                self.emit_line(format!("  store double {v}, ptr {gep}, align 8"));
+            }
+            ValType::Int => {
+                self.emit_line(format!("  store i64 {v}, ptr {gep}, align 8"));
+            }
+            ValType::Bool => {
+                self.emit_line(format!("  store i8 {v}, ptr {gep}, align 1"));
+            }
+            ValType::String => {
+                let dup = self.fresh_tmp();
+                self.emit_line(format!("  {dup} = call ptr @naxus_string_dup(ptr {v})"));
+                self.emit_line(format!("  store ptr {dup}, ptr {gep}, align 8"));
+            }
+            ValType::Struct(_) => {
+                return Err("struct リテラルに struct フィールドは未対応です".to_string());
+            }
+            ValType::ListInstance { .. } | ValType::MapInstance { .. } => {
+                self.emit_line(format!("  store ptr {v}, ptr {gep}, align 8"));
+            }
+            ValType::Native | ValType::Nullable(_) => {
+                return Err("struct リテラルに未対応のフィールド型です".to_string());
+            }
+        }
+        Ok(())
     }
 
     fn emit_kv_set(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
@@ -1067,6 +1515,9 @@ impl<'a> FnEmit<'a> {
     fn emit_expr(&mut self, expr: &Expr) -> Result<(String, ValType), String> {
         match expr {
             Expr::Number(n) => Ok((format_float(*n), ValType::Double)),
+            Expr::Int(n) => Ok((n.to_string(), ValType::Int)),
+            Expr::Bool(b) => Ok((if *b { "1" } else { "0" }.to_string(), ValType::Bool)),
+            Expr::Null => Err("null リテラルは codegen 文脈がありません（check で struct 初期化に限定）".to_string()),
             Expr::String(s) => {
                 let id = intern_string_literal(self.string_literals, s);
                 Ok((format!("@naxus.str.{id}"), ValType::String))
@@ -1083,17 +1534,30 @@ impl<'a> FnEmit<'a> {
                                 Ok((format!("%{name}"), ty.clone()))
                             }
                             ValType::Double => Ok((format!("%{name}"), ValType::Double)),
+                            ValType::Int => Ok((format!("%{name}"), ValType::Int)),
+                            ValType::Bool => Ok((format!("%{name}"), ValType::Bool)),
                             ValType::String => Ok((format!("%{name}"), ValType::String)),
-                            ValType::MapInstance { .. } => {
-                                Err("メソッド仮引数に Map は使えません".to_string())
+                            ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
+                                Err("メソッド仮引数に Map / List は使えません".to_string())
                             }
+                            ValType::Nullable(inner) if matches!(inner.as_ref(), ValType::String) => {
+                                Ok((format!("%{name}"), ty.clone()))
+                            }
+                            ValType::Nullable(inner) => match inner.as_ref() {
+                                ValType::Int | ValType::Double | ValType::Bool => {
+                                    Ok((format!("%{name}"), ty.clone()))
+                                }
+                                _ => Err("メソッド仮引数の nullable struct は未対応です".to_string()),
+                            },
                         };
                     }
                     return Ok((format!("%{name}"), ValType::Double));
                 }
                 if let Some((ptr, ty)) = self.local_allocas.get(name).cloned() {
                     match ty {
-                        ValType::Struct(_) | ValType::MapInstance { .. } => Ok((ptr, ty)),
+                        ValType::Struct(_)
+                        | ValType::MapInstance { .. }
+                        | ValType::ListInstance { .. } => Ok((ptr, ty)),
                         _ => Ok((self.load_local(&ptr, &ty), ty)),
                     }
                 } else {
@@ -1131,10 +1595,14 @@ impl<'a> FnEmit<'a> {
             Expr::MethodCall {
                 receiver,
                 method,
+                type_args,
                 args,
                 span: _,
             } => {
                 if let Expr::Variable { name, .. } = receiver.as_ref() {
+                    if name == "Json" && method == "decode" {
+                        return self.emit_json_decode(type_args, args);
+                    }
                     if name == "console" && method == "log" {
                         return self.emit_console_log(args);
                     }
@@ -1215,9 +1683,14 @@ impl<'a> FnEmit<'a> {
                     }
                     match expected {
                         ValType::Double => arg_vals.push(format!("double {v}")),
+                        ValType::Int => arg_vals.push(format!("i64 {v}")),
+                        ValType::Bool => arg_vals.push(format!("i8 {v}")),
                         ValType::Struct(_) => arg_vals.push(format!("ptr {v}")),
-                        ValType::String | ValType::Native | ValType::MapInstance { .. } => {
+                        ValType::String | ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
                             arg_vals.push(format!("ptr {v}"))
+                        }
+                        ValType::Nullable(_) => {
+                            return Err("nullable をメソッド引数に渡せません（MVP）".to_string());
                         }
                     }
                 }
@@ -1247,12 +1720,7 @@ impl<'a> FnEmit<'a> {
         then_expr: &Expr,
         else_expr: &Expr,
     ) -> Result<(String, ValType), String> {
-        let (cond_val, _) = self.emit_expr(cond)?;
-        let cmp = self.fresh_tmp();
-        self.emit_line(format!(
-            "  {cmp} = fcmp one double {cond_val}, {}",
-            format_float(0.0)
-        ));
+        let cmp = self.emit_condition_i1(cond)?;
         let then_label = self.fresh_label("then");
         let else_label = self.fresh_label("else");
         let merge_label = self.fresh_label("ifcont");
@@ -1276,13 +1744,26 @@ impl<'a> FnEmit<'a> {
                     "  {phi} = phi double [ {then_val}, %{then_label} ], [ {else_val}, %{else_label} ]"
                 ));
             }
-            ValType::String | ValType::Native | ValType::MapInstance { .. } => {
+            ValType::Int => {
+                self.emit_line(format!(
+                    "  {phi} = phi i64 [ {then_val}, %{then_label} ], [ {else_val}, %{else_label} ]"
+                ));
+            }
+            ValType::Bool => {
+                self.emit_line(format!(
+                    "  {phi} = phi i8 [ {then_val}, %{then_label} ], [ {else_val}, %{else_label} ]"
+                ));
+            }
+            ValType::String | ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
                 self.emit_line(format!(
                     "  {phi} = phi ptr [ {then_val}, %{then_label} ], [ {else_val}, %{else_label} ]"
                 ));
             }
             ValType::Struct(_) => {
                 return Err("三項演算子に struct は使えません（MVP）".to_string());
+            }
+            ValType::Nullable(_) => {
+                return Err("三項演算子に nullable は使えません（MVP）".to_string());
             }
         }
         Ok((phi, val_ty))
@@ -1294,8 +1775,28 @@ impl<'a> FnEmit<'a> {
         left: &Expr,
         right: &Expr,
     ) -> Result<(String, ValType), String> {
+        if matches!(op, "==" | "!=") {
+            if matches!(right, Expr::Null) {
+                if let Some((tag, ty)) = self.emit_nullable_tag_expr(left)? {
+                    return self.emit_nullable_null_compare(op, &tag, &ty);
+                }
+            }
+            if matches!(left, Expr::Null) {
+                if let Some((tag, ty)) = self.emit_nullable_tag_expr(right)? {
+                    return self.emit_nullable_null_compare(op, &tag, &ty);
+                }
+            }
+        }
         let (lhs, lt) = self.emit_expr(left)?;
         let (rhs, rt) = self.emit_expr(right)?;
+        if matches!(op, "==" | "!=") {
+            if matches!(left, Expr::Null) {
+                return self.emit_nullable_null_compare(op, &rhs, &rt);
+            }
+            if matches!(right, Expr::Null) {
+                return self.emit_nullable_null_compare(op, &lhs, &lt);
+            }
+        }
         if matches!(op, "==" | "!=") && lt == ValType::String && rt == ValType::String {
             let eq = self.fresh_tmp();
             self.emit_line(format!(
@@ -1309,6 +1810,20 @@ impl<'a> FnEmit<'a> {
             let tmp = self.fresh_tmp();
             self.emit_line(format!("  {tmp} = fsub double {one}, {eq}"));
             return Ok((tmp, ValType::Double));
+        }
+        if lt == ValType::Bool && rt == ValType::Bool {
+            if !matches!(op, "==" | "!=") {
+                return Err("boolean では == と != のみ使えます".to_string());
+            }
+            let cmp = self.fresh_tmp();
+            let pred = if op == "==" { "eq" } else { "ne" };
+            self.emit_line(format!("  {cmp} = icmp {pred} i8 {lhs}, {rhs}"));
+            let out = self.fresh_tmp();
+            self.emit_line(format!("  {out} = zext i1 {cmp} to i8"));
+            return Ok((out, ValType::Bool));
+        }
+        if lt == ValType::Int && rt == ValType::Int {
+            return self.emit_int_binary(op, &lhs, &rhs);
         }
         if let Some(pred) = fcmp_predicate(op) {
             let cmp = self.fresh_tmp();
@@ -1327,6 +1842,176 @@ impl<'a> FnEmit<'a> {
         let tmp = self.fresh_tmp();
         self.emit_line(format!("  {tmp} = {inst} double {lhs}, {rhs}"));
         Ok((tmp, ValType::Double))
+    }
+
+    fn emit_json_decode(
+        &mut self,
+        type_args: &[String],
+        args: &[Expr],
+    ) -> Result<(String, ValType), String> {
+        let st = type_args
+            .first()
+            .ok_or_else(|| "Json.decode の型引数がありません".to_string())?;
+        let (body, body_ty) = self.emit_expr(&args[0])?;
+        if body_ty != ValType::String {
+            return Err("Json.decode の引数は string です".to_string());
+        }
+        let tmp = self.fresh_tmp();
+        self.entry_allocas.push(format!(
+            "  {tmp} = alloca {}, align 8",
+            type_name(st)
+        ));
+        let sym = crate::json_ir::decode_symbol_name(st);
+        self.emit_line(format!("  call i8 @{sym}(ptr {body}, ptr {tmp})"));
+        Ok((tmp, ValType::Struct(st.clone())))
+    }
+
+    fn emit_nullable_tag_expr(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<Option<(String, ValType)>, String> {
+        if let Expr::Variable { name, .. } = expr {
+            if let Some(fty @ ValType::Nullable(inner)) = self.param_val_types.get(name) {
+                let tag = match inner.as_ref() {
+                    ValType::String => format!("%{name}"),
+                    ValType::Int
+                    | ValType::Double
+                    | ValType::Bool
+                    | ValType::ListInstance { .. }
+                    | ValType::MapInstance { .. } => format!("%{name}_tag"),
+                    _ => return Ok(None),
+                };
+                return Ok(Some((tag, fty.clone())));
+            }
+        }
+        let Expr::Field { object, field } = expr else {
+            return Ok(None);
+        };
+        let (obj, obj_ty) = self.emit_expr(object)?;
+        let ValType::Struct(struct_name) = obj_ty else {
+            return Ok(None);
+        };
+        let di = self
+            .di
+            .as_ref()
+            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
+        let fty = struct_field_val_type(di, &struct_name, field)?;
+        let ValType::Nullable(inner) = fty.clone() else {
+            return Ok(None);
+        };
+        let decl = di.structs.get(&struct_name).expect("struct");
+        let idx = struct_field_index(decl, field, di)?;
+        let gep = self.fresh_tmp();
+        self.emit_line(format!(
+            "  {gep} = getelementptr {}, ptr {obj}, i32 0, i32 {idx}",
+            type_name(&struct_name)
+        ));
+        let tag = self.fresh_tmp();
+        match inner.as_ref() {
+            ValType::String => {
+                self.emit_line(format!("  {tag} = load ptr, ptr {gep}, align 8"));
+            }
+            ValType::Int | ValType::Double | ValType::Bool => {
+                self.emit_line(format!("  {tag} = load i8, ptr {gep}, align 1"));
+            }
+            ValType::ListInstance { .. } | ValType::MapInstance { .. } => {
+                self.emit_line(format!("  {tag} = load i8, ptr {gep}, align 1"));
+            }
+            _ => return Ok(None),
+        }
+        Ok(Some((tag, fty)))
+    }
+
+    fn emit_nullable_null_compare(
+        &mut self,
+        op: &str,
+        ptr_v: &str,
+        ty: &ValType,
+    ) -> Result<(String, ValType), String> {
+        let ValType::Nullable(inner) = ty else {
+            return Err("null とは nullable 型だけ比較できます".to_string());
+        };
+        let cmp = self.fresh_tmp();
+        let pred = if op == "==" { "eq" } else { "ne" };
+        match inner.as_ref() {
+            ValType::String => {
+                self.emit_line(format!("  {cmp} = icmp {pred} ptr {ptr_v}, null"));
+            }
+            ValType::Int | ValType::Double | ValType::Bool => {
+                self.emit_line(format!("  {cmp} = icmp {pred} i8 {ptr_v}, 0"));
+            }
+            ValType::ListInstance { .. } | ValType::MapInstance { .. } => {
+                self.emit_line(format!("  {cmp} = icmp {pred} i8 {ptr_v}, 0"));
+            }
+            _ => {
+                return Err("null 比較は nullable プリミティブのみ対応です".to_string());
+            }
+        }
+        let out = self.fresh_tmp();
+        self.emit_line(format!("  {out} = zext i1 {cmp} to i8"));
+        Ok((out, ValType::Bool))
+    }
+
+    fn emit_int_binary(
+        &mut self,
+        op: &str,
+        lhs: &str,
+        rhs: &str,
+    ) -> Result<(String, ValType), String> {
+        match op {
+            "==" | "!=" | "<" | ">" | "<=" | ">=" => {
+                let pred = icmp_predicate(op).ok_or_else(|| format!("未対応の比較です: {op}"))?;
+                let cmp = self.fresh_tmp();
+                self.emit_line(format!("  {cmp} = icmp {pred} i64 {lhs}, {rhs}"));
+                let out = self.fresh_tmp();
+                self.emit_line(format!("  {out} = zext i1 {cmp} to i8"));
+                Ok((out, ValType::Bool))
+            }
+            "+" => {
+                let tmp = self.fresh_tmp();
+                self.emit_line(format!("  {tmp} = add i64 {lhs}, {rhs}"));
+                Ok((tmp, ValType::Int))
+            }
+            "-" => {
+                let tmp = self.fresh_tmp();
+                self.emit_line(format!("  {tmp} = sub i64 {lhs}, {rhs}"));
+                Ok((tmp, ValType::Int))
+            }
+            "*" => {
+                let tmp = self.fresh_tmp();
+                self.emit_line(format!("  {tmp} = mul i64 {lhs}, {rhs}"));
+                Ok((tmp, ValType::Int))
+            }
+            "/" => {
+                let tmp = self.fresh_tmp();
+                self.emit_line(format!("  {tmp} = sdiv i64 {lhs}, {rhs}"));
+                Ok((tmp, ValType::Int))
+            }
+            _ => Err(format!("int では未対応の演算子です: {op}")),
+        }
+    }
+
+    fn emit_condition_i1(&mut self, cond: &Expr) -> Result<String, String> {
+        let (v, ty) = self.emit_expr(cond)?;
+        let cmp = self.fresh_tmp();
+        match ty {
+            ValType::Bool => {
+                self.emit_line(format!("  {cmp} = icmp ne i8 {v}, 0"));
+            }
+            ValType::Int => {
+                self.emit_line(format!("  {cmp} = icmp ne i64 {v}, 0"));
+            }
+            ValType::Double => {
+                self.emit_line(format!(
+                    "  {cmp} = fcmp one double {v}, {}",
+                    format_float(0.0)
+                ));
+            }
+            _ => {
+                return Err("条件式は double / int / boolean である必要があります".to_string());
+            }
+        }
+        Ok(cmp)
     }
 
     fn emit_assign(&mut self, name: &str, value: &Expr) -> Result<(String, ValType), String> {
@@ -1453,10 +2138,15 @@ impl<'a> FnEmit<'a> {
             }
             match expected {
                 ValType::Double => arg_vals.push(format!("double {v}")),
+                ValType::Int => arg_vals.push(format!("i64 {v}")),
+                ValType::Bool => arg_vals.push(format!("i8 {v}")),
                 ValType::Struct(_) => arg_vals.push(format!("ptr {v}")),
                 ValType::String | ValType::Native => arg_vals.push(format!("ptr {v}")),
-                ValType::MapInstance { .. } => {
-                    return Err("Map メソッド引数に Map は渡せません".to_string())
+                ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
+                    return Err("Map メソッド引数に Map / List は渡せません".to_string())
+                }
+                ValType::Nullable(_) => {
+                    return Err("nullable を Map メソッド引数に渡せません（MVP）".to_string());
                 }
             }
         }
@@ -1557,8 +2247,24 @@ fn emit_builtin_map_method(
 fn llvm_val_type(ty: &ValType) -> &'static str {
     match ty {
         ValType::Double => "double",
-        ValType::String | ValType::Native | ValType::MapInstance { .. } => "ptr",
+        ValType::Int => "i64",
+        ValType::Bool => "i8",
+        ValType::String | ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => "ptr",
         ValType::Struct(_) => "ptr",
+        ValType::Nullable(inner) if matches!(inner.as_ref(), ValType::String) => "ptr",
+        ValType::Nullable(_) => "i8",
+    }
+}
+
+fn icmp_predicate(op: &str) -> Option<&'static str> {
+    match op {
+        "==" => Some("eq"),
+        "!=" => Some("ne"),
+        "<" => Some("slt"),
+        ">" => Some("sgt"),
+        "<=" => Some("sle"),
+        ">=" => Some("sge"),
+        _ => None,
     }
 }
 
