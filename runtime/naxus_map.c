@@ -14,6 +14,7 @@ typedef struct NaxusPoint {
 typedef enum MapValKind {
     MAP_VAL_STRING,
     MAP_VAL_POINT,
+    MAP_VAL_INT,
 } MapValKind;
 
 typedef struct MapEntry {
@@ -25,6 +26,7 @@ typedef struct MapEntry {
     unsigned long str_len;
     double point_x;
     double point_y;
+    long long int_val;
     struct MapEntry *next;
 } MapEntry;
 
@@ -104,6 +106,47 @@ double naxus_map_set_string(void *inst, const NaxusString *key, const NaxusStrin
     e->next = map_head;
     map_head = e;
     return 0.0;
+}
+
+double naxus_map_set_int(void *inst, const NaxusString *key, long long val) {
+    if (inst == NULL || key == NULL) {
+        return 1.0;
+    }
+    MapEntry *e = find_entry(inst, key);
+    if (e != NULL) {
+        if (e->kind == MAP_VAL_STRING) {
+            free(e->str_data);
+            e->str_data = NULL;
+        }
+        e->kind = MAP_VAL_INT;
+        e->int_val = val;
+        return 0.0;
+    }
+    e = (MapEntry *)calloc(1, sizeof(MapEntry));
+    if (e == NULL) {
+        return 1.0;
+    }
+    e->inst = inst;
+    e->key_data = copy_bytes(key->data, key->len);
+    if (e->key_data == NULL) {
+        free(e);
+        return 1.0;
+    }
+    e->key_len = key->len;
+    e->kind = MAP_VAL_INT;
+    e->int_val = val;
+    e->next = map_head;
+    map_head = e;
+    return 0.0;
+}
+
+long long naxus_map_get_int(void *inst, const NaxusString *key) {
+    MapEntry *e = find_entry(inst, key);
+    if (e == NULL || e->kind != MAP_VAL_INT) {
+        return 0;
+    }
+    (void)inst;
+    return e->int_val;
 }
 
 const NaxusString *naxus_map_get_string(void *inst, const NaxusString *key) {

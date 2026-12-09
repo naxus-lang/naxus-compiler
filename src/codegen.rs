@@ -57,6 +57,15 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
     out.push_str("declare i32 @naxus_json_fill_list_string(ptr, ptr)\n");
     out.push_str("declare i32 @naxus_json_fill_map_string(ptr, ptr)\n");
     out.push_str("declare ptr @naxus_list_string_new()\n");
+    out.push_str("declare i64 @naxus_list_string_len(ptr)\n");
+    out.push_str("declare ptr @naxus_list_string_get_cstr(ptr, i64)\n");
+    out.push_str("declare ptr @naxus_list_int_new()\n");
+    out.push_str("declare i64 @naxus_list_int_len(ptr)\n");
+    out.push_str("declare i64 @naxus_list_int_get(ptr, i64)\n");
+    out.push_str("declare i32 @naxus_json_fill_list_int(ptr, ptr)\n");
+    out.push_str("declare i32 @naxus_json_fill_map_int(ptr, ptr)\n");
+    out.push_str("declare double @naxus_map_set_int(ptr, ptr, i64)\n");
+    out.push_str("declare i64 @naxus_map_get_int(ptr, ptr)\n");
     out.push_str("declare ptr @naxus_string_from_cstr(ptr)\n");
     out.push_str("declare i64 @strlen(ptr)\n");
 
@@ -296,6 +305,9 @@ fn emit_class_method(
 ) -> Result<String, String> {
     if class.name == "Map" {
         return emit_builtin_map_method(di, method);
+    }
+    if class.name == "List" {
+        return Err("内部エラー: 組み込み List は codegen 定義を持ちません".to_string());
     }
     let return_type = infer_method_return(di, class, method).map_err(|d| d.to_string())?;
     let param_types = method_param_types(di, method).map_err(|d| d.to_string())?;
@@ -1629,12 +1641,34 @@ impl<'a> FnEmit<'a> {
                             )),
                         };
                     }
-                    if let Some((recv_ptr, ValType::MapInstance { .. })) =
+                    if let Some((recv_ptr, ValType::MapInstance { value_type, .. })) =
                         self.local_allocas.get(name).cloned()
                     {
-                        return self.emit_user_map_method(recv_ptr, method, args);
+                        return self.emit_user_map_method(recv_ptr, method, args, &value_type);
+                    }
+                    if let Some((recv_ptr, ValType::ListInstance { element_type })) =
+                        self.local_allocas.get(name).cloned()
+                    {
+                        return self.emit_user_list_method(recv_ptr, method, args, &element_type);
                     }
                     return Err(format!("未定義の変数です: {name}"));
+                }
+                if let Expr::Field { object, field } = receiver.as_ref() {
+                    let (obj, obj_ty) = self.emit_expr(object)?;
+                    if let ValType::Struct(struct_name) = obj_ty {
+                        let di = self
+                            .di
+                            .as_ref()
+                            .ok_or_else(|| "内部エラー: DI がありません".to_string())?;
+                        let (recv, fty) =
+                            self.emit_struct_field_load(&struct_name, &obj, field)?;
+                        if let Some(elem) = list_element_type_name(&fty) {
+                            return self.emit_user_list_method(recv, method, args, &elem);
+                        }
+                        if let Some(vt) = map_value_type_name(&fty) {
+                            return self.emit_user_map_method(recv, method, args, &vt);
+                        }
+                    }
                 }
                 let (recv_ptr, recv_class) = match receiver.as_ref() {
                     Expr::This => {
@@ -2108,6 +2142,7 @@ impl<'a> FnEmit<'a> {
         recv_ptr: String,
         method: &str,
         args: &[Expr],
+        value_type: &str,
     ) -> Result<(String, ValType), String> {
         let di = self
             .di
@@ -2151,13 +2186,73 @@ impl<'a> FnEmit<'a> {
             }
         }
         let tmp = self.fresh_tmp();
-        let ret_llvm = llvm_val_type(&ret_ty);
-        self.emit_line(format!(
-            "  {tmp} = call {ret_llvm} @{}({})",
-            method_symbol("Map", method),
-            arg_vals.join(", ")
-        ));
-        Ok((tmp, ret_ty))
+        match method {
+            "getInt" if value_type == "int" => {
+                let (k, _) = self.emit_expr(&args[0])?;
+                self.emit_line(format!(
+                    "  {tmp} = call i64 @naxus_map_get_int(ptr {recv_ptr}, ptr {k})"
+                ));
+                return Ok((tmp, ValType::Int));
+            }
+            _ => {
+                let ret_llvm = llvm_val_type(&ret_ty);
+                self.emit_line(format!(
+                    "  {tmp} = call {ret_llvm} @{}({})",
+                    method_symbol("Map", method),
+                    arg_vals.join(", ")
+                ));
+                return Ok((tmp, ret_ty));
+            }
+        }
+    }
+
+    fn emit_user_list_method(
+        &mut self,
+        recv_ptr: String,
+        method: &str,
+        args: &[Expr],
+        element_type: &str,
+    ) -> Result<(String, ValType), String> {
+        let tmp = self.fresh_tmp();
+        match (method, element_type) {
+            ("length", "string") => {
+                self.emit_line(format!(
+                    "  {tmp} = call i64 @naxus_list_string_len(ptr {recv_ptr})"
+                ));
+                Ok((tmp, ValType::Int))
+            }
+            ("length", "int") => {
+                self.emit_line(format!(
+                    "  {tmp} = call i64 @naxus_list_int_len(ptr {recv_ptr})"
+                ));
+                Ok((tmp, ValType::Int))
+            }
+            ("getString", "string") => {
+                if args.len() != 1 {
+                    return Err("getString は index 1 引数です".to_string());
+                }
+                let (idx, _) = self.emit_expr(&args[0])?;
+                let raw = self.fresh_tmp();
+                self.emit_line(format!(
+                    "  {raw} = call ptr @naxus_list_string_get_cstr(ptr {recv_ptr}, i64 {idx})"
+                ));
+                self.emit_line(format!("  {tmp} = call ptr @naxus_string_from_cstr(ptr {raw})"));
+                Ok((tmp, ValType::String))
+            }
+            ("getInt", "int") => {
+                if args.len() != 1 {
+                    return Err("getInt は index 1 引数です".to_string());
+                }
+                let (idx, _) = self.emit_expr(&args[0])?;
+                self.emit_line(format!(
+                    "  {tmp} = call i64 @naxus_list_int_get(ptr {recv_ptr}, i64 {idx})"
+                ));
+                Ok((tmp, ValType::Int))
+            }
+            _ => Err(format!(
+                "List<{element_type}> ではメソッド {method} は使えません"
+            )),
+        }
     }
 
     fn emit_extern_call(
@@ -2236,12 +2331,32 @@ fn emit_builtin_map_method(
             );
             s.push_str("  ret double 0.0\n");
         }
+        "getInt" => {
+            s.push_str("  %n = call i64 @naxus_map_get_int(ptr %this, ptr %key)\n");
+            s.push_str("  ret i64 %n\n");
+        }
         other => {
             return Err(format!("組み込み Map.{other} は未実装です"));
         }
     }
     s.push_str("}\n");
     Ok(s)
+}
+
+fn list_element_type_name(ty: &ValType) -> Option<String> {
+    match ty {
+        ValType::ListInstance { element_type } => Some(element_type.clone()),
+        ValType::Nullable(inner) => list_element_type_name(inner.as_ref()),
+        _ => None,
+    }
+}
+
+fn map_value_type_name(ty: &ValType) -> Option<String> {
+    match ty {
+        ValType::MapInstance { value_type, .. } => Some(value_type.clone()),
+        ValType::Nullable(inner) => map_value_type_name(inner.as_ref()),
+        _ => None,
+    }
 }
 
 fn llvm_val_type(ty: &ValType) -> &'static str {

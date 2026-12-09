@@ -249,9 +249,9 @@ pub fn infer_method_return(
             "{where_at}: メソッドの戻りに struct は使えません（MVP: `HttpResponse` のみ `handle()` で可）"
         )));
     }
-    if matches!(ty, ValType::MapInstance { .. }) {
+    if matches!(ty, ValType::MapInstance { .. } | ValType::ListInstance { .. }) {
         return Err(Diagnostic::new(format!(
-            "{where_at}: メソッドの戻りに Map は使えません（非コピー型は return 時に所有権が移動します）"
+            "{where_at}: メソッドの戻りに Map / List は使えません（非コピー型は return 時に所有権が移動します）"
         )));
     }
     Ok(ty)
@@ -566,10 +566,29 @@ pub(crate) fn infer_expr(
                     }
                     return Ok(ValType::Double);
                 }
-                if let Some(ValType::MapInstance { .. }) = ctx.locals.get(name) {
-                    return infer_map_instance_method(ctx, method, args, span, where_at);
+                if let Some(ValType::MapInstance { value_type, .. }) = ctx.locals.get(name) {
+                    return infer_map_instance_method(ctx, method, args, span, where_at, value_type);
+                }
+                if let Some(ValType::ListInstance { element_type }) = ctx.locals.get(name) {
+                    return infer_list_instance_method(ctx, method, args, span, where_at, element_type);
                 }
                 return Err(err(where_at, format!("未定義の変数です: {name}")));
+            }
+            if let Expr::Field { object, field } = receiver.as_ref() {
+                if let Expr::Variable { name, .. } = object.as_ref() {
+                    if let Some(ValType::Struct(struct_name)) = ctx.locals.get(name) {
+                        let fty =
+                            struct_field_val_type(ctx.di, struct_name, field).map_err(|d| err(where_at, d.message))?;
+                        if let Some(elem) = list_element_type_name(&fty) {
+                            return infer_list_instance_method(
+                                ctx, method, args, span, where_at, &elem,
+                            );
+                        }
+                        if let Some(vt) = map_value_type_name(&fty) {
+                            return infer_map_instance_method(ctx, method, args, span, where_at, &vt);
+                        }
+                    }
+                }
             }
             let (field_name, recv_class) = match receiver.as_ref() {
                 Expr::This => (String::new(), ctx.class.name.clone()),
@@ -847,12 +866,90 @@ fn infer_map_value_expr(
     }
 }
 
+pub(crate) fn list_element_type_name(ty: &ValType) -> Option<String> {
+    match ty {
+        ValType::ListInstance { element_type } => Some(element_type.clone()),
+        ValType::Nullable(inner) => list_element_type_name(inner.as_ref()),
+        _ => None,
+    }
+}
+
+pub(crate) fn map_value_type_name(ty: &ValType) -> Option<String> {
+    match ty {
+        ValType::MapInstance { value_type, .. } => Some(value_type.clone()),
+        ValType::Nullable(inner) => map_value_type_name(inner.as_ref()),
+        _ => None,
+    }
+}
+
+fn infer_list_instance_method(
+    ctx: &MethodTypes<'_>,
+    method: &str,
+    args: &[Expr],
+    span: &Option<crate::ast::SourceSpan>,
+    where_at: &str,
+    element_type: &str,
+) -> Result<ValType, Diagnostic> {
+    let class = ctx
+        .di
+        .classes
+        .get(LIST_BUILTIN)
+        .ok_or_else(|| Diagnostic::new("内部エラー: 組み込み List がありません".to_string()))?;
+    let m = class
+        .methods
+        .iter()
+        .find(|m| m.name == method)
+        .ok_or_else(|| {
+            span_diag(
+                span,
+                format!("List にメソッド {method} がありません（length / getString / getInt）"),
+            )
+        })?;
+    if args.len() != m.params.len() {
+        return Err(span_diag(
+            span,
+            format!(
+                "引数の個数が合いません: {method} は {} 個（いま: {}）",
+                m.params.len(),
+                args.len()
+            ),
+        ));
+    }
+    let param_tys = method_param_types(ctx.di, m)?;
+    for (arg, p) in args.iter().zip(&m.params) {
+        let at = infer_expr(ctx, arg, where_at)?;
+        let expected = param_tys
+            .get(&p.name)
+            .cloned()
+            .ok_or_else(|| Diagnostic::new("内部エラー: 仮引数型がありません".to_string()))?;
+        if at != expected {
+            return Err(span_diag(
+                span,
+                format!(
+                    "引数 `{}` の型が合いません（期待 {expected:?}、いま {at:?}）",
+                    p.name
+                ),
+            ));
+        }
+    }
+    match method {
+        "length" if args.is_empty() => Ok(ValType::Int),
+        "getString" if element_type == PRIMITIVE_STRING => method_return_type(ctx.di, LIST_BUILTIN, method),
+        "getInt" if element_type == PRIMITIVE_INT => method_return_type(ctx.di, LIST_BUILTIN, method),
+        _ => Err(span_diag(
+            span,
+            format!("List<{element_type}> ではメソッド {method} は使えません"),
+        )),
+    }
+}
+
 fn infer_map_instance_method(
     ctx: &MethodTypes<'_>,
     method: &str,
     args: &[Expr],
     span: &Option<crate::ast::SourceSpan>,
     where_at: &str,
+    value_type: &str,
 ) -> Result<ValType, Diagnostic> {
     let class = ctx
         .di
@@ -867,10 +964,31 @@ fn infer_map_instance_method(
             span_diag(
                 span,
                 format!(
-                    "Map にメソッド {method} がありません（setString / getString / setPoint / getPointInto）"
+                    "Map にメソッド {method} がありません（setString / getString / getInt / setPoint / getPointInto）"
                 ),
             )
         })?;
+    match method {
+        "getString" if value_type != PRIMITIVE_STRING => {
+            return Err(span_diag(
+                span,
+                format!("Map<string, {value_type}> では getString は使えません"),
+            ));
+        }
+        "getInt" if value_type != PRIMITIVE_INT => {
+            return Err(span_diag(
+                span,
+                format!("Map<string, {value_type}> では getInt は使えません"),
+            ));
+        }
+        "setString" if value_type != PRIMITIVE_STRING => {
+            return Err(span_diag(
+                span,
+                format!("Map<string, {value_type}> では setString は使えません"),
+            ));
+        }
+        _ => {}
+    }
     if args.len() != m.params.len() {
         return Err(span_diag(
             span,

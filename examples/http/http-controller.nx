@@ -35,6 +35,14 @@ class HttpController {
       }
       return new HttpResponse { status: 200.0, body: "id=8,collections" };
     }
+    if (u.id == 10) {
+      let n = u.tags.length();
+      if (n == 2) {
+        if (u.tags.getString(0) == "a") {
+          return new HttpResponse { status: 200.0, body: "id=10,tags" };
+        }
+      }
+    }
     return new HttpResponse { status: 400.0, body: "bad" };
   }
 }

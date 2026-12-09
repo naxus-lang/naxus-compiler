@@ -7,7 +7,7 @@ use crate::ast::{
 };
 use crate::diagnostic::Diagnostic;
 use crate::naming::class_to_kebab_stem;
-use crate::sem::builtin::{synthetic_map_class, MAP_BUILTIN};
+use crate::sem::builtin::{synthetic_list_class, synthetic_map_class, LIST_BUILTIN, MAP_BUILTIN};
 use crate::sem::decorators::{process_decorators, validate_http_after_resolve, DecoratorArtifacts};
 
 const ENTRY_CLASS: &str = "App";
@@ -69,8 +69,16 @@ pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
             "class {MAP_BUILTIN} は組み込みです（ユーザー定義の class {MAP_BUILTIN} は書けません）"
         ));
     }
+    if classes.contains_key(LIST_BUILTIN) {
+        return Err(format!(
+            "class {LIST_BUILTIN} は組み込みです（ユーザー定義の class {LIST_BUILTIN} は書けません）"
+        ));
+    }
     if program_uses_builtin_map(&program, &classes) {
         classes.insert(MAP_BUILTIN.to_string(), synthetic_map_class());
+    }
+    if program_uses_list(&program) {
+        classes.insert(LIST_BUILTIN.to_string(), synthetic_list_class());
     }
     if program_uses_builtin_map(&program, &classes) || program_uses_string_eq(&program, &classes) {
         inject_runtime_externs(&mut extern_fns);
@@ -212,6 +220,103 @@ fn topo_sort_providers(
 
 fn method_exists(class: &ClassDecl, method: &str) -> bool {
     class.methods.iter().any(|m| m.name == method)
+}
+
+pub fn program_uses_list(program: &Program) -> bool {
+    for item in &program.items {
+        match item {
+            TopLevel::Struct(st) => {
+                for f in &st.fields {
+                    if f.type_name == LIST_BUILTIN {
+                        return true;
+                    }
+                }
+            }
+            TopLevel::Class(class) => {
+                for m in &class.methods {
+                    if block_uses_list(&m.body) {
+                        return true;
+                    }
+                }
+            }
+            TopLevel::Function(_) => {}
+        }
+    }
+    false
+}
+
+fn block_uses_list(block: &Block) -> bool {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Let { init, .. } => {
+                if init.as_ref().is_some_and(expr_uses_list) {
+                    return true;
+                }
+            }
+            Stmt::Return(e) | Stmt::Expr(e) => {
+                if expr_uses_list(e) {
+                    return true;
+                }
+            }
+            Stmt::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                if expr_uses_list(cond)
+                    || block_uses_list(then_branch)
+                    || else_branch.as_ref().is_some_and(|b| block_uses_list(b))
+                {
+                    return true;
+                }
+            }
+            Stmt::For { init, cond, step, body } => {
+                if init
+                    .as_ref()
+                    .is_some_and(|s| stmt_uses_map_init(s))
+                    || cond.as_ref().is_some_and(expr_uses_list)
+                    || step.as_ref().is_some_and(expr_uses_list)
+                    || block_uses_list(body)
+                {
+                    return true;
+                }
+            }
+            Stmt::Block(b) => {
+                if block_uses_list(b) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn expr_uses_list(expr: &Expr) -> bool {
+    match expr {
+        Expr::MethodCall { receiver, method, .. } => {
+            method == "length"
+                || method == "getString"
+                || method == "getInt"
+                || expr_uses_list(receiver)
+        }
+        Expr::Call { args, .. } => args.iter().any(expr_uses_list),
+        Expr::Binary { left, right, .. } => expr_uses_list(left) || expr_uses_list(right),
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => expr_uses_list(cond) || expr_uses_list(then_expr) || expr_uses_list(else_expr),
+        Expr::Field { object, .. } => expr_uses_list(object),
+        Expr::Assign { value, .. } => expr_uses_list(value),
+        Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_list(e)),
+        Expr::New { entries, struct_fields, .. } => {
+            entries
+                .iter()
+                .any(|(a, b)| expr_uses_list(a) || expr_uses_list(b))
+                || struct_fields.iter().any(|(_, e)| expr_uses_list(e))
+        }
+        _ => false,
+    }
 }
 
 pub fn program_uses_builtin_map(

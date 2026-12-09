@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::ast::{ClassDecl, FileDecl, FunctionAst, Program, StructDecl, TopLevel};
 use crate::naming::{class_to_kebab_stem, kebab_stem_to_class};
 use crate::parser::parse_source_file;
-use crate::sem::builtin::MAP_BUILTIN;
+use crate::sem::builtin::{LIST_BUILTIN, MAP_BUILTIN};
 use crate::sem::decorators::DecoratorArtifacts;
 use crate::sem::di::ResolvedDi;
 use crate::sem::types::{is_primitive_type, struct_field_decl_type};
@@ -45,6 +45,11 @@ pub fn load_program(entry: &Path) -> Result<Program, String> {
     if classes.contains_key(MAP_BUILTIN) {
         return Err(format!(
             "class {MAP_BUILTIN} は組み込みです（ユーザー定義の class {MAP_BUILTIN} は書けません）"
+        ));
+    }
+    if classes.contains_key(LIST_BUILTIN) {
+        return Err(format!(
+            "class {LIST_BUILTIN} は組み込みです（ユーザー定義の class {LIST_BUILTIN} は書けません）"
         ));
     }
 

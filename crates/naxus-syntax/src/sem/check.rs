@@ -5,10 +5,11 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{Block, ClassDecl, Expr, MethodDecl, Stmt};
 use crate::di::ResolvedDi;
 use crate::diagnostic::Diagnostic;
-use crate::sem::builtin::MAP_BUILTIN;
+use crate::sem::builtin::{LIST_BUILTIN, MAP_BUILTIN};
 use crate::sem::ownership::{check_expr_uses_locals, check_return_ownership, OwnershipCtx};
 use crate::sem::types::{
-    entry_run_return_type, infer_expr, infer_method_return, is_primitive_type, method_param_types,
+    entry_run_return_type, infer_expr, infer_method_return, is_primitive_type,
+    list_element_type_name, map_value_type_name, method_param_types, struct_field_val_type,
     MethodTypes, ValType,
 };
 
@@ -16,7 +17,7 @@ const ALLOWED_BINOPS: &[&str] = &["+", "-", "*", "/", "<", ">", "<=", ">=", "=="
 
 pub fn check(di: &ResolvedDi) -> Result<(), Diagnostic> {
     for class in di.classes.values() {
-        if class.name == MAP_BUILTIN {
+        if class.name == MAP_BUILTIN || class.name == LIST_BUILTIN {
             continue;
         }
         for method in &class.methods {
@@ -206,9 +207,26 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
                 infer_expr(&ctx.types_ctx(), expr, where_at)?;
                 return Ok(());
             }
-            if matches!(ctx.local_types.get(name), Some(ValType::MapInstance { .. })) {
+            if matches!(
+                ctx.local_types.get(name),
+                Some(ValType::MapInstance { .. } | ValType::ListInstance { .. })
+            ) {
                 infer_expr(&ctx.types_ctx(), expr, where_at)?;
                 return Ok(());
+            }
+        }
+        if let Expr::Field { object, field } = receiver.as_ref() {
+            if let Expr::Variable { name, .. } = object.as_ref() {
+                if let Some(ValType::Struct(struct_name)) = ctx.local_types.get(name) {
+                    if let Ok(fty) = struct_field_val_type(ctx.di, struct_name, field) {
+                        if list_element_type_name(&fty).is_some()
+                            || map_value_type_name(&fty).is_some()
+                        {
+                            infer_expr(&ctx.types_ctx(), expr, where_at)?;
+                            return Ok(());
+                        }
+                    }
+                }
             }
         }
         let (field_name, recv_class) = match receiver.as_ref() {

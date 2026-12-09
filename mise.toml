@@ -130,7 +130,9 @@ post=$(curl -sf -X POST http://127.0.0.1:19080/users -H 'Content-Type: applicati
 test "${post}" = "id=7,null"
 post8=$(curl -sf -X POST http://127.0.0.1:19080/users -H 'Content-Type: application/json' -d '{"id":8,"tags":[],"meta":{}}' || true)
 test "${post8}" = "id=8,collections"
-echo "aot-http: GET / => ${body}, GET /health => ${health}, GET /nope => ${nf}, POST /users => ${post}, POST collections => ${post8}"
+post10=$(curl -sf -X POST http://127.0.0.1:19080/users -H 'Content-Type: application/json' -d '{"id":10,"tags":["a","b"]}' || true)
+test "${post10}" = "id=10,tags"
+echo "aot-http: GET / => ${body}, GET /health => ${health}, GET /nope => ${nf}, POST /users => ${post}, POST collections => ${post8}, POST tags => ${post10}"
 """
 
 [tasks.nx-bench]

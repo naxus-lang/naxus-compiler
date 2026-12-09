@@ -3,6 +3,7 @@
 use crate::ast::{Block, ClassDecl, MethodDecl, MethodParam, Stmt};
 
 pub const MAP_BUILTIN: &str = "Map";
+pub const LIST_BUILTIN: &str = "List";
 
 pub fn synthetic_map_class() -> ClassDecl {
     let stub = |name: &str, params: Vec<(&str, &str)>, ret_stmt: Stmt| MethodDecl {
@@ -43,6 +44,46 @@ pub fn synthetic_map_class() -> ClassDecl {
                 "getPointInto",
                 vec![("key", "string"), ("dest", "Point")],
                 Stmt::Return(crate::ast::Expr::Number(0.0)),
+            ),
+            stub(
+                "getInt",
+                vec![("key", "string")],
+                Stmt::Return(crate::ast::Expr::Int(0)),
+            ),
+        ],
+    }
+}
+
+pub fn synthetic_list_class() -> ClassDecl {
+    let stub = |name: &str, params: Vec<(&str, &str)>, ret_stmt: Stmt| MethodDecl {
+        name: name.to_string(),
+        decorators: vec![],
+        params: params
+            .into_iter()
+            .map(|(n, ty)| MethodParam {
+                name: n.to_string(),
+                type_name: ty.to_string(),
+            })
+            .collect(),
+        body: Block {
+            stmts: vec![ret_stmt],
+        },
+    };
+    ClassDecl {
+        name: LIST_BUILTIN.to_string(),
+        decorators: vec![],
+        ctor_params: vec![],
+        methods: vec![
+            stub("length", vec![], Stmt::Return(crate::ast::Expr::Int(0))),
+            stub(
+                "getString",
+                vec![("index", "int")],
+                Stmt::Return(crate::ast::Expr::String(String::new())),
+            ),
+            stub(
+                "getInt",
+                vec![("index", "int")],
+                Stmt::Return(crate::ast::Expr::Int(0)),
             ),
         ],
     }

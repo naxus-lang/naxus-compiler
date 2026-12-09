@@ -358,12 +358,18 @@ fn emit_json_list_field(
     field: &StructField,
     fail: &str,
 ) -> Result<(), String> {
-    if field.type_args.first().map(|s| s.as_str()) != Some("string") {
-        return Err(format!(
-            "Json.decode: List<{}> は未対応（いま string のみ）",
-            field.type_args.first().map(|s| s.as_str()).unwrap_or("?")
-        ));
-    }
+    let elem = field
+        .type_args
+        .first()
+        .map(|s| s.as_str())
+        .unwrap_or("?");
+    let (new_fn, fill_fn) = match elem {
+        "string" => ("@naxus_list_string_new", "@naxus_json_fill_list_string"),
+        "int" => ("@naxus_list_int_new", "@naxus_json_fill_list_int"),
+        other => {
+            return Err(format!("Json.decode: List<{other}> は未対応（string / int のみ）"));
+        }
+    };
     out.push_str(&format!(
         "  %arr_{slot_start} = call ptr @naxus_json_value_as_array(ptr %atom_{slot_start})\n"
     ));
@@ -384,10 +390,10 @@ fn emit_json_list_field(
             slot_start + 1
         ));
         out.push_str(&format!(
-            "  %lst_{slot_start} = call ptr @naxus_list_string_new()\n"
+            "  %lst_{slot_start} = call ptr {new_fn}()\n"
         ));
         out.push_str(&format!(
-            "  %lferr_{slot_start} = call i32 @naxus_json_fill_list_string(ptr %arr_{slot_start}, ptr %lst_{slot_start})\n"
+            "  %lferr_{slot_start} = call i32 {fill_fn}(ptr %arr_{slot_start}, ptr %lst_{slot_start})\n"
         ));
         out.push_str(&format!(
             "  %lferrb_{slot_start} = icmp ne i32 %lferr_{slot_start}, 0\n"
@@ -405,10 +411,10 @@ fn emit_json_list_field(
             "  {gep} = getelementptr %{st_name}, ptr {dest}, i32 0, i32 {slot_start}\n"
         ));
         out.push_str(&format!(
-            "  %lst_{slot_start} = call ptr @naxus_list_string_new()\n"
+            "  %lst_{slot_start} = call ptr {new_fn}()\n"
         ));
         out.push_str(&format!(
-            "  %lferr2_{slot_start} = call i32 @naxus_json_fill_list_string(ptr %arr_{slot_start}, ptr %lst_{slot_start})\n"
+            "  %lferr2_{slot_start} = call i32 {fill_fn}(ptr %arr_{slot_start}, ptr %lst_{slot_start})\n"
         ));
         out.push_str(&format!(
             "  %lferrb2_{slot_start} = icmp ne i32 %lferr2_{slot_start}, 0\n"
@@ -434,9 +440,18 @@ fn emit_json_map_field(
     field: &StructField,
     fail: &str,
 ) -> Result<(), String> {
-    if field.type_args.len() != 2 || field.type_args[0] != "string" || field.type_args[1] != "string" {
-        return Err("Json.decode: Map は Map<string, string> のみ対応（MVP）".to_string());
+    if field.type_args.len() != 2 || field.type_args[0] != "string" {
+        return Err("Json.decode: Map のキー型は string のみです".to_string());
     }
+    let fill_fn = match field.type_args[1].as_str() {
+        "string" => "@naxus_json_fill_map_string",
+        "int" => "@naxus_json_fill_map_int",
+        other => {
+            return Err(format!(
+                "Json.decode: Map<string, {other}> は未対応（string / int のみ）"
+            ));
+        }
+    };
     out.push_str(&format!(
         "  %mobj_{slot_start} = call ptr @naxus_json_value_as_object(ptr %atom_{slot_start})\n"
     ));
@@ -461,7 +476,7 @@ fn emit_json_map_field(
         "  {gep} = alloca %Map, align 8\n"
     ));
     out.push_str(&format!(
-        "  %mferr_{slot_start} = call i32 @naxus_json_fill_map_string(ptr %mobj_{slot_start}, ptr {gep})\n"
+        "  %mferr_{slot_start} = call i32 {fill_fn}(ptr %mobj_{slot_start}, ptr {gep})\n"
     ));
     out.push_str(&format!(
         "  %mferrb_{slot_start} = icmp ne i32 %mferr_{slot_start}, 0\n"

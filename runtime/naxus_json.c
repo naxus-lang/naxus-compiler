@@ -1,4 +1,5 @@
 #include <ctype.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,7 +20,9 @@ typedef struct NaxusString {
 } NaxusString;
 
 extern void naxus_list_string_push_cstr(void *list, const char *cstr);
+extern void naxus_list_int_push(void *list, long long value);
 extern double naxus_map_set_string(void *inst, const NaxusString *key, const NaxusString *val);
+extern double naxus_map_set_int(void *inst, const NaxusString *key, long long val);
 
 struct NaxusJsonValue {
     NaxusJsonKind kind;
@@ -450,6 +453,55 @@ int naxus_json_fill_list_string(const NaxusJsonValue *arr, void *list) {
             return -1;
         }
         naxus_list_string_push_cstr(list, s);
+    }
+    return 0;
+}
+
+static int json_number_to_i64(const NaxusJsonValue *v, long long *out) {
+    if (v == NULL || v->kind != NX_JSON_NUMBER) {
+        return 0;
+    }
+    double n = v->as.num;
+    if (n < (double)LLONG_MIN || n > (double)LLONG_MAX) {
+        return 0;
+    }
+    if (n != (double)(long long)n) {
+        return 0;
+    }
+    *out = (long long)n;
+    return 1;
+}
+
+int naxus_json_fill_list_int(const NaxusJsonValue *arr, void *list) {
+    if (arr == NULL || arr->kind != NX_JSON_ARRAY || list == NULL) {
+        return -1;
+    }
+    for (size_t i = 0; i < arr->as.arr.len; i++) {
+        long long n;
+        if (!json_number_to_i64(arr->as.arr.values[i], &n)) {
+            return -1;
+        }
+        naxus_list_int_push(list, n);
+    }
+    return 0;
+}
+
+int naxus_json_fill_map_int(const NaxusJsonValue *obj, void *map_inst) {
+    if (obj == NULL || obj->kind != NX_JSON_OBJECT || map_inst == NULL) {
+        return -1;
+    }
+    for (size_t i = 0; i < obj->as.obj.len; i++) {
+        const char *key = obj->as.obj.keys[i];
+        long long n;
+        if (key == NULL || !json_number_to_i64(obj->as.obj.values[i], &n)) {
+            return -1;
+        }
+        NaxusString k;
+        k.data = key;
+        k.len = strlen(key);
+        if (naxus_map_set_int(map_inst, &k, n) != 0.0) {
+            return -1;
+        }
     }
     return 0;
 }

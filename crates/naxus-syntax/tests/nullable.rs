@@ -37,3 +37,33 @@ class App {
     );
     assert_check_ok(&fx.main_path());
 }
+
+#[test]
+fn nullable_int_field_compare_null() {
+    let fx = TempNx::new("nullable-int");
+    fx.write(
+        "row.nx",
+        r#"
+struct Row {
+  id: int;
+  score?: int;
+}
+"#,
+    );
+    fx.write(
+        "main.nx",
+        r#"
+import { Row } from './row.nx';
+class App {
+  run() {
+    let r = new Row { id: 1, score: null };
+    if (r.score == null) {
+      return 0.0;
+    }
+    return 1.0;
+  }
+}
+"#,
+    );
+    assert_check_ok(&fx.main_path());
+}

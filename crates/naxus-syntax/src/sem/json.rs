@@ -706,6 +706,49 @@ mod tests {
     }
 
     #[test]
+    fn list_int_elements_coerce() {
+        let decl = StructDecl {
+            name: "Nums".to_string(),
+            fields: vec![StructField {
+                name: "vals".to_string(),
+                nullable: false,
+                type_name: LIST_BUILTIN.to_string(),
+                type_args: vec![PRIMITIVE_INT.to_string()],
+            }],
+        };
+        let m = HashMap::from([("Nums".to_string(), decl.clone())]);
+        let ok = parse_json_body_for_struct(&decl, r#"{ "vals": [1, 2] }"#, &m).unwrap();
+        assert_eq!(
+            ok[0].1,
+            CoercedField::List(vec![CoercedField::Int(1), CoercedField::Int(2)])
+        );
+    }
+
+    #[test]
+    fn map_int_values_coerce() {
+        let decl = StructDecl {
+            name: "Meta".to_string(),
+            fields: vec![StructField {
+                name: "counts".to_string(),
+                nullable: false,
+                type_name: MAP_BUILTIN.to_string(),
+                type_args: vec![PRIMITIVE_STRING.to_string(), PRIMITIVE_INT.to_string()],
+            }],
+        };
+        let m = HashMap::from([("Meta".to_string(), decl.clone())]);
+        let ok = parse_json_body_for_struct(
+            &decl,
+            r#"{ "counts": { "a": 3 } }"#,
+            &m,
+        )
+        .unwrap();
+        assert_eq!(
+            ok[0].1,
+            CoercedField::Map(vec![("a".to_string(), CoercedField::Int(3))])
+        );
+    }
+
+    #[test]
     fn map_string_values_coerce() {
         let decl = StructDecl {
             name: "Meta".to_string(),
