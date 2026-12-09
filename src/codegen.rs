@@ -46,6 +46,9 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
     out.push_str("declare double @naxus_kv_set(ptr, ptr)\n");
     out.push_str("declare ptr @naxus_kv_get(ptr)\n");
     out.push_str("declare double @naxus_kv_del(ptr)\n");
+    out.push_str("declare ptr @naxus_pg_connect(ptr)\n");
+    out.push_str("declare double @naxus_pg_close(ptr)\n");
+    out.push_str("declare double @naxus_pg_scalar(ptr, ptr)\n");
     out.push_str("declare double @naxus_map_set_string(ptr, ptr, ptr)\n");
     out.push_str("declare ptr @naxus_map_get_string(ptr, ptr)\n");
     out.push_str("declare double @naxus_map_set_point(ptr, ptr, ptr)\n");
@@ -1512,6 +1515,39 @@ impl<'a> FnEmit<'a> {
         Ok(())
     }
 
+    fn emit_pg_connect(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
+        if args.len() != 1 {
+            return Err("Pg.connect は 1 引数です".to_string());
+        }
+        let (info, _) = self.emit_expr(&args[0])?;
+        let tmp = self.fresh_tmp();
+        self.emit_line(format!("  {tmp} = call ptr @naxus_pg_connect(ptr {info})"));
+        Ok((tmp, ValType::Native))
+    }
+
+    fn emit_pg_close(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
+        if args.len() != 1 {
+            return Err("Pg.close は 1 引数です".to_string());
+        }
+        let (conn, _) = self.emit_expr(&args[0])?;
+        let tmp = self.fresh_tmp();
+        self.emit_line(format!("  {tmp} = call double @naxus_pg_close(ptr {conn})"));
+        Ok((tmp, ValType::Double))
+    }
+
+    fn emit_pg_scalar(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
+        if args.len() != 2 {
+            return Err("Pg.scalar は 2 引数です".to_string());
+        }
+        let (conn, _) = self.emit_expr(&args[0])?;
+        let (sql, _) = self.emit_expr(&args[1])?;
+        let tmp = self.fresh_tmp();
+        self.emit_line(format!(
+            "  {tmp} = call double @naxus_pg_scalar(ptr {conn}, ptr {sql})"
+        ));
+        Ok((tmp, ValType::Double))
+    }
+
     fn emit_kv_set(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
         if args.len() != 2 {
             return Err("Kv.set は 2 引数です".to_string());
@@ -1683,6 +1719,16 @@ impl<'a> FnEmit<'a> {
                         return Err(format!(
                             "Http.{method} は未対応です。組み込みは Http.serve / Http.parseQuery / Http.get です（import 不要）"
                         ));
+                    }
+                    if name == "Pg" {
+                        return match method.as_str() {
+                            "connect" => self.emit_pg_connect(args),
+                            "close" => self.emit_pg_close(args),
+                            "scalar" => self.emit_pg_scalar(args),
+                            _ => Err(format!(
+                                "Pg.{method} は未対応です。組み込みは Pg.connect / Pg.scalar / Pg.close のみです（import 不要）"
+                            )),
+                        };
                     }
                     if name == "Kv" {
                         return match method.as_str() {

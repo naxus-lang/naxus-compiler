@@ -1,0 +1,9 @@
+import { PgService } from './pg-service.nx';
+
+class App {
+  constructor(private pg: PgService) {}
+
+  run() {
+    return this.pg.probe();
+  }
+}

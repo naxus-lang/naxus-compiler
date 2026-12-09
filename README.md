@@ -80,6 +80,7 @@ cargo test -p naxus-syntax --test errors   # 診断メッセージの回帰（te
 - **`console.log(x, …)`** — TypeScript と同様の **組み込み**（`import` 不要）。引数は **1 個以上の `double`**。実体は [`runtime/naxus_rt.c`](runtime/naxus_rt.c)。**実行は `mise run aot`**（`lli` だけではランタイム未リンク）。
 - **`Http.serve(port, this.<field>)`** — 組み込み入口。表層は [`stdlib/http/`](stdlib/http/) の型 + Controller（**`handle(req: HttpRequest)`** → **`HttpResponse`**、`contentType` 含む）；**`Http.parseQuery`** / 同期 **`Http.get`**。床は [`runtime/naxus_http.c`](runtime/naxus_http.c)。POST body の **`Json.decode<Struct>(req.body)`**（`List` / `Map` フィールド MVP 含む）。スモーク: **`mise run aot-http`**（[0014](https://github.com/naxus-lang/naxus-docs/blob/main/adr/compiler/0014-http-request-response-handler.md) / [0017](https://github.com/naxus-lang/naxus-docs/blob/main/adr/compiler/0017-http-route-decorators.md)）。
 - **`Kv.set(k, v)` / `Kv.get(k)` / `Kv.del(k)`** — 組み込みのプロセス内 **string → string** KV（のち std `Map` へ移行予定）。`get` は無いキーで空文字。実体は [`runtime/naxus_kv.c`](runtime/naxus_kv.c) + `naxus_rt.c`。スモーク: **`mise run aot-kv`**（[`examples/kv/`](examples/kv/)）。
+- **`Pg.connect` / `Pg.scalar` / `Pg.close`** — 組み込みの **PostgreSQL（libpq）** 同期接続 MVP。実体は [`runtime/naxus_pg.c`](runtime/naxus_pg.c)。スモーク: **`mise run aot-pg`**（[`examples/pg/`](examples/pg/)・要 `libpq` とローカル Postgres）。
 - **組み込み `Map`**（`import` 不要・**TypeScript の `Map` と同型の方針**）— `new Map<string, Point> { ("k", { x: 1.0, y: 2.0 }) }` など。メソッドは `setString` / `getString` / `setPoint` / `getPointInto`。床は [`runtime/naxus_map.c`](runtime/naxus_map.c)。スモーク: **`mise run aot-map`**（exit **225**）。設計は [adr 0012](https://github.com/naxus-lang/naxus-docs/blob/main/adr/compiler/0012-std-map-ownership-and-struct-refs.md) / [0015](https://github.com/naxus-lang/naxus-docs/blob/main/adr/compiler/0015-http-surface-map-builtin.md)。
 
 **よく出るエラー（`!> …`）**
@@ -132,6 +133,7 @@ class App {
 | `mise run aot-http` | [`examples/http/main.nx`](examples/http/main.nx) + curl（GET `/` → `hello`） |
 | `mise run aot-bench` | [`examples/bench/main.nx`](examples/bench/main.nx) — 1..10000 の和 **50005000**（`$?` は **8**＝下位8ビット）＋ `time` |
 | `mise run aot-kv` | [`examples/kv/main.nx`](examples/kv/main.nx) — DI + set/get/overwrite/del（stdout **`2`**、exit 0） |
+| `mise run aot-pg` | [`examples/pg/main.nx`](examples/pg/main.nx) — `SELECT 1`（Postgres 起動時 exit **1**） |
 | `mise run aot-struct` | [`examples/struct/main.nx`](examples/struct/main.nx) — `Point` を **`GeometryService.lengthSq(p: Point)`** に参照渡し（exit **25**） |
 | `mise run aot-map` | [`examples/map/main.nx`](examples/map/main.nx) — 組み込み **`Map`** + Point/`lengthSq`（exit **225** = 200+25） |
 

@@ -24,6 +24,7 @@ pub const HTTP_REQUEST_STRUCT: &str = "HttpRequest";
 pub const HTTP_RESPONSE_STRUCT: &str = "HttpResponse";
 
 const KV_BUILTIN: &str = "Kv";
+const PG_BUILTIN: &str = "Pg";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValType {
@@ -519,6 +520,9 @@ pub(crate) fn infer_expr(
             if let Expr::Variable { name, .. } = receiver.as_ref() {
                 if name == KV_BUILTIN {
                     return infer_kv_builtin(ctx, method, args, span, where_at);
+                }
+                if name == PG_BUILTIN {
+                    return infer_pg_builtin(ctx, method, args, span, where_at);
                 }
                 if name == "Json" && method == "decode" {
                     return infer_json_decode(ctx, type_args, args, span, where_at);
@@ -1058,6 +1062,56 @@ fn infer_json_decode(
         ));
     }
     Ok(ValType::Struct(st.clone()))
+}
+
+fn infer_pg_builtin(
+    ctx: &MethodTypes<'_>,
+    method: &str,
+    args: &[Expr],
+    span: &Option<crate::ast::SourceSpan>,
+    where_at: &str,
+) -> Result<ValType, Diagnostic> {
+    match method {
+        "connect" => {
+            if args.len() != 1 {
+                return Err(span_diag(span, "Pg.connect は conninfo 文字列 1 引数です"));
+            }
+            if infer_expr(ctx, &args[0], where_at)? != ValType::String {
+                return Err(span_diag(span, "Pg.connect の引数は string です"));
+            }
+            Ok(ValType::Native)
+        }
+        "close" => {
+            if args.len() != 1 {
+                return Err(span_diag(span, "Pg.close は接続（native）1 引数です"));
+            }
+            if infer_expr(ctx, &args[0], where_at)? != ValType::Native {
+                return Err(span_diag(span, "Pg.close の引数は native（Pg.connect の戻り）です"));
+            }
+            Ok(ValType::Double)
+        }
+        "scalar" => {
+            if args.len() != 2 {
+                return Err(span_diag(
+                    span,
+                    "Pg.scalar は接続（native）と SQL 文字列の 2 引数です",
+                ));
+            }
+            if infer_expr(ctx, &args[0], where_at)? != ValType::Native {
+                return Err(span_diag(span, "Pg.scalar の第1引数は native です"));
+            }
+            if infer_expr(ctx, &args[1], where_at)? != ValType::String {
+                return Err(span_diag(span, "Pg.scalar の第2引数は string です"));
+            }
+            Ok(ValType::Double)
+        }
+        _ => Err(span_diag(
+            span,
+            format!(
+                "Pg.{method} は未対応です。組み込みは Pg.connect / Pg.scalar / Pg.close のみです（import 不要）"
+            ),
+        )),
+    }
 }
 
 fn infer_kv_builtin(

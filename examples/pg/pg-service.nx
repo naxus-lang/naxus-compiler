@@ -1,0 +1,8 @@
+class PgService {
+  probe() {
+    let conn = Pg.connect("host=127.0.0.1 port=5432 dbname=postgres connect_timeout=2");
+    let n = Pg.scalar(conn, "SELECT 1");
+    Pg.close(conn);
+    return n;
+  }
+}

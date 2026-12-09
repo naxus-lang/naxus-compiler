@@ -180,6 +180,48 @@ test "${code}" -eq 8
 echo "aot-bench: sum 1..10000 = 50005000 (shell exit ${code})"
 """
 
+[tasks.nx-pg]
+description = "examples/pg/main.nx → out/examples/pg/main.ll"
+run = """
+set -eu
+if ! test -x target/debug/naxus; then cargo build -q; fi
+target/debug/naxus compile examples/pg/main.nx
+"""
+
+[tasks.aot-pg]
+description = "Pg.connect + SELECT 1（要 libpq と 127.0.0.1:5432 の Postgres）"
+depends = ["nx-pg"]
+run = """
+set -eu
+if ! command -v pg_isready >/dev/null 2>&1 || ! pg_isready -q -h 127.0.0.1 -p 5432 2>/dev/null; then
+  echo "aot-pg: skip（Postgres が 127.0.0.1:5432 で応答しません）"
+  exit 0
+fi
+BIN=out/examples/pg/main
+mkdir -p out/examples/pg
+PQ_PREFIX=""
+if command -v brew >/dev/null 2>&1; then
+  PQ_PREFIX=$(brew --prefix libpq 2>/dev/null || true)
+fi
+PQ_CFLAGS=""
+PQ_LIBS="-lpq"
+if test -n "${PQ_PREFIX}" && test -d "${PQ_PREFIX}/lib"; then
+  PQ_CFLAGS="-I${PQ_PREFIX}/include -L${PQ_PREFIX}/lib"
+  if test "$(uname -s)" = "Darwin"; then
+    PQ_LIBS="${PQ_LIBS} -Wl,-rpath,${PQ_PREFIX}/lib"
+  fi
+fi
+xcrun clang -Wno-override-module ${PQ_CFLAGS} "$PWD/out/examples/pg/main.ll" \
+  "$PWD/runtime/naxus_rt.c" "$PWD/runtime/naxus_pg.c" -o "$BIN" ${PQ_LIBS}
+set +e
+"$BIN"
+code=$?
+set -e
+echo "aot-pg exit code (shell, low 8 bits): ${code}"
+test "${code}" -eq 1
+echo "aot-pg: SELECT 1 => App.run 戻り 1.0（shell exit ${code}）"
+"""
+
 [tasks.nx-kv]
 description = "examples/kv/main.nx → out/examples/kv/main.ll"
 run = """

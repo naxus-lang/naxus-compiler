@@ -85,6 +85,9 @@ pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
     if program_uses_list(&program) {
         classes.insert(LIST_BUILTIN.to_string(), synthetic_list_class());
     }
+    if program_uses_pg(&program, &classes) {
+        inject_pg_externs(&mut extern_fns);
+    }
     if program_uses_builtin_map(&program, &classes) || program_uses_string_eq(&program, &classes) {
         inject_runtime_externs(&mut extern_fns);
     }
@@ -225,6 +228,104 @@ fn topo_sort_providers(
 
 fn method_exists(class: &ClassDecl, method: &str) -> bool {
     class.methods.iter().any(|m| m.name == method)
+}
+
+pub fn program_uses_pg(program: &Program, classes: &HashMap<String, ClassDecl>) -> bool {
+    for item in &program.items {
+        if let TopLevel::Class(c) = item {
+            if class_uses_pg(c) {
+                return true;
+            }
+        }
+    }
+    for class in classes.values() {
+        if class_uses_pg(class) {
+            return true;
+        }
+    }
+    false
+}
+
+fn class_uses_pg(class: &ClassDecl) -> bool {
+    for m in &class.methods {
+        if block_uses_pg(&m.body) {
+            return true;
+        }
+    }
+    false
+}
+
+fn block_uses_pg(block: &Block) -> bool {
+    for stmt in &block.stmts {
+        if stmt_uses_pg(stmt) {
+            return true;
+        }
+    }
+    false
+}
+
+fn stmt_uses_pg(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Let { init, .. } => init.as_ref().is_some_and(expr_uses_pg),
+        Stmt::Return(e) | Stmt::Expr(e) => expr_uses_pg(e),
+        Stmt::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            expr_uses_pg(cond)
+                || block_uses_pg(then_branch)
+                || else_branch.as_ref().is_some_and(|b| block_uses_pg(b))
+        }
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
+            init.as_ref()
+                .is_some_and(|s| stmt_uses_pg(s.as_ref()))
+                || cond.as_ref().is_some_and(expr_uses_pg)
+                || step.as_ref().is_some_and(expr_uses_pg)
+                || block_uses_pg(body)
+        }
+        Stmt::Block(b) => block_uses_pg(b),
+    }
+}
+
+fn expr_uses_pg(expr: &Expr) -> bool {
+    match expr {
+        Expr::MethodCall { receiver, method, args, .. } => {
+            if let Expr::Variable { name, .. } = receiver.as_ref() {
+                if name == "Pg" {
+                    return matches!(method.as_str(), "connect" | "scalar" | "close");
+                }
+            }
+            expr_uses_pg(receiver) || args.iter().any(expr_uses_pg)
+        }
+        Expr::Call { args, .. } => args.iter().any(expr_uses_pg),
+        Expr::Binary { left, right, .. } => expr_uses_pg(left) || expr_uses_pg(right),
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => expr_uses_pg(cond) || expr_uses_pg(then_expr) || expr_uses_pg(else_expr),
+        Expr::Field { object, .. } => expr_uses_pg(object),
+        Expr::Assign { value, .. } => expr_uses_pg(value),
+        Expr::New { entries, struct_fields, .. } => {
+            entries.iter().any(|(a, b)| expr_uses_pg(a) || expr_uses_pg(b))
+                || struct_fields.iter().any(|(_, e)| expr_uses_pg(e))
+        }
+        Expr::AnonStructLit { fields } => fields.iter().any(|(_, e)| expr_uses_pg(e)),
+        Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_uses_pg(e)),
+        Expr::Variable { .. }
+        | Expr::This
+        | Expr::Number(_)
+        | Expr::Int(_)
+        | Expr::Bool(_)
+        | Expr::Null
+        | Expr::String(_) => false,
+    }
 }
 
 pub fn program_uses_list(program: &Program) -> bool {
@@ -667,6 +768,48 @@ fn inject_runtime_externs(extern_fns: &mut std::collections::HashMap<String, Fun
         is_extern: true,
     };
     extern_fns.entry(http_get.name.clone()).or_insert(http_get);
+}
+
+fn inject_pg_externs(extern_fns: &mut std::collections::HashMap<String, FunctionAst>) {
+    let connect = FunctionAst {
+        name: "naxus_pg_connect".to_string(),
+        params: vec![MethodParam {
+            name: "conninfo".to_string(),
+            type_name: "string".to_string(),
+        }],
+        return_type_name: "native".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns.entry(connect.name.clone()).or_insert(connect);
+    let close = FunctionAst {
+        name: "naxus_pg_close".to_string(),
+        params: vec![MethodParam {
+            name: "conn".to_string(),
+            type_name: "native".to_string(),
+        }],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns.entry(close.name.clone()).or_insert(close);
+    let scalar = FunctionAst {
+        name: "naxus_pg_scalar".to_string(),
+        params: vec![
+            MethodParam {
+                name: "conn".to_string(),
+                type_name: "native".to_string(),
+            },
+            MethodParam {
+                name: "sql".to_string(),
+                type_name: "string".to_string(),
+            },
+        ],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns.entry(scalar.name.clone()).or_insert(scalar);
 }
 
 #[cfg(test)]

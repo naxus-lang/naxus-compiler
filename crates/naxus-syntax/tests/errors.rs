@@ -203,6 +203,23 @@ class App {
 }
 
 #[test]
+fn check_pg_foo_unsupported() {
+    let fx = TempNx::new("pg-foo");
+    fx.write(
+        "main.nx",
+        r#"
+class App {
+  run() {
+    Pg.foo();
+    return 0;
+  }
+}
+"#,
+    );
+    assert_check_err(&fx.main_path(), &["Pg.foo", "未対応"]);
+}
+
+#[test]
 fn check_http_foo_unsupported() {
     let fx = TempNx::new("http-foo");
     fx.write(
