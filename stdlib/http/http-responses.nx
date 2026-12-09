@@ -2,10 +2,10 @@ import { HttpResponse } from './http-response.nx';
 
 class HttpResponses {
   notFound() {
-    return new HttpResponse { status: 404.0, body: "Not Found" };
+    return new HttpResponse { status: 404.0, body: "Not Found", contentType: "" };
   }
 
   text(status: double, body: string) {
-    return new HttpResponse { status: status, body: body };
+    return new HttpResponse { status: status, body: body, contentType: "" };
   }
 }

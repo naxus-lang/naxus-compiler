@@ -38,6 +38,10 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
     out.push_str("declare double @naxus_http_serve(double, ptr, ptr)\n");
     out.push_str("declare i64 @naxus_http_route_param_int(ptr, ptr)\n");
     out.push_str("declare double @naxus_http_route_param_match(ptr, ptr)\n");
+    out.push_str("declare double @naxus_http_route_param_match_int(ptr, ptr)\n");
+    out.push_str("declare ptr @naxus_http_route_param_string(ptr, ptr)\n");
+    out.push_str("declare ptr @naxus_http_parse_query(ptr)\n");
+    out.push_str("declare ptr @naxus_http_get(ptr)\n");
     out.push_str("declare ptr @naxus_map_new()\n");
     out.push_str("declare double @naxus_kv_set(ptr, ptr)\n");
     out.push_str("declare ptr @naxus_kv_get(ptr)\n");
@@ -708,6 +712,13 @@ impl<'a> FnEmit<'a> {
                     self.local_allocas.insert(name.to_string(), (v, ty));
                     return Ok(());
                 }
+                if matches!(receiver.as_ref(), Expr::Variable { name, .. } if name == "Http")
+                    && method == "parseQuery"
+                {
+                    let (v, ty) = self.emit_expr(init_expr)?;
+                    self.local_allocas.insert(name.to_string(), (v, ty));
+                    return Ok(());
+                }
             }
         }
         let ty = if let Some(init_expr) = init {
@@ -1166,6 +1177,34 @@ impl<'a> FnEmit<'a> {
         let zero = self.fresh_tmp();
         self.emit_line(format!("  {zero} = fadd double 0.0, 0.0"));
         Ok((zero, ValType::Double))
+    }
+
+    fn emit_http_parse_query(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
+        if args.len() != 1 {
+            return Err("Http.parseQuery は 1 引数です".to_string());
+        }
+        let (query, _) = self.emit_expr(&args[0])?;
+        let tmp = self.fresh_tmp();
+        self.emit_line(format!(
+            "  {tmp} = call ptr @naxus_http_parse_query(ptr {query})"
+        ));
+        Ok((
+            tmp,
+            ValType::MapInstance {
+                key_type: "string".to_string(),
+                value_type: "string".to_string(),
+            },
+        ))
+    }
+
+    fn emit_http_get(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
+        if args.len() != 1 {
+            return Err("Http.get は 1 引数です".to_string());
+        }
+        let (url, _) = self.emit_expr(&args[0])?;
+        let tmp = self.fresh_tmp();
+        self.emit_line(format!("  {tmp} = call ptr @naxus_http_get(ptr {url})"));
+        Ok((tmp, ValType::String))
     }
 
     fn emit_http_serve(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
@@ -1634,9 +1673,15 @@ impl<'a> FnEmit<'a> {
                     if name == "Http" && method == "serve" {
                         return self.emit_http_serve(args);
                     }
+                    if name == "Http" && method == "parseQuery" {
+                        return self.emit_http_parse_query(args);
+                    }
+                    if name == "Http" && method == "get" {
+                        return self.emit_http_get(args);
+                    }
                     if name == "Http" {
                         return Err(format!(
-                            "Http.{method} は未対応です。組み込みは Http.serve(port, this.フィールド) のみです（import 不要）"
+                            "Http.{method} は未対応です。組み込みは Http.serve / Http.parseQuery / Http.get です（import 不要）"
                         ));
                     }
                     if name == "Kv" {

@@ -210,13 +210,13 @@ fn check_http_foo_unsupported() {
         r#"
 class App {
   run() {
-    Http.get();
+    Http.post();
     return 0;
   }
 }
 "#,
     );
-    assert_check_err(&fx.main_path(), &["Http.get", "未対応"]);
+    assert_check_err(&fx.main_path(), &["Http.post", "未対応"]);
 }
 
 #[test]

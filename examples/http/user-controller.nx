@@ -16,14 +16,29 @@ class UserController {
 
   @Get("/echo")
   echo(req: HttpRequest) {
-    return new HttpResponse { status: 200.0, body: req.query };
+    return new HttpResponse { status: 200.0, body: req.query, contentType: "" };
+  }
+
+  @Get("/echo-q")
+  echoQ(req: HttpRequest) {
+    let q = Http.parseQuery(req.query);
+    let v = q.getString("q");
+    if (v == "") {
+      return new HttpResponse { status: 400.0, body: "missing q", contentType: "" };
+    }
+    return new HttpResponse { status: 200.0, body: v, contentType: "" };
   }
 
   @Get("/users/:id")
   getUser(id: int) {
     if (id == 42) {
-      return new HttpResponse { status: 200.0, body: "user=42" };
+      return new HttpResponse { status: 200.0, body: "user=42", contentType: "application/json" };
     }
-    return new HttpResponse { status: 404.0, body: "not found" };
+    return new HttpResponse { status: 404.0, body: "not found", contentType: "" };
+  }
+
+  @Get("/tags/:name")
+  getTag(name: string) {
+    return new HttpResponse { status: 200.0, body: name, contentType: "" };
   }
 }

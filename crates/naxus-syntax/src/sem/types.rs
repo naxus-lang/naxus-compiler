@@ -17,6 +17,8 @@ pub const PRIMITIVE_STRING: &str = "string";
 pub const PRIMITIVE_NATIVE: &str = "native";
 
 pub const HTTP_SERVE_METHOD: &str = "serve";
+pub const HTTP_PARSE_QUERY_METHOD: &str = "parseQuery";
+pub const HTTP_GET_METHOD: &str = "get";
 pub const HTTP_HANDLE_METHOD: &str = "handle";
 pub const HTTP_REQUEST_STRUCT: &str = "HttpRequest";
 pub const HTTP_RESPONSE_STRUCT: &str = "HttpResponse";
@@ -531,16 +533,7 @@ pub(crate) fn infer_expr(
                     return Ok(ValType::Bool);
                 }
                 if name == "Http" {
-                    if method != HTTP_SERVE_METHOD {
-                        return Err(span_diag(
-                            span,
-                            format!(
-                                "Http.{method} は未対応です。組み込みは Http.serve(port, this.フィールド) のみです（import 不要）"
-                            ),
-                        ));
-                    }
-                    check_http_serve(ctx, args, span, where_at)?;
-                    return Ok(ValType::Double);
+                    return infer_http_builtin(ctx, method, args, span, where_at);
                 }
             }
             if let Expr::Variable { name, .. } = receiver.as_ref() {
@@ -1112,6 +1105,51 @@ fn infer_kv_builtin(
             span,
             format!(
                 "Kv.{method} は未対応です。組み込みは Kv.set / Kv.get / Kv.del のみです（import 不要）"
+            ),
+        )),
+    }
+}
+
+fn infer_http_builtin(
+    ctx: &MethodTypes<'_>,
+    method: &str,
+    args: &[Expr],
+    span: &Option<crate::ast::SourceSpan>,
+    where_at: &str,
+) -> Result<ValType, Diagnostic> {
+    match method {
+        HTTP_SERVE_METHOD => {
+            check_http_serve(ctx, args, span, where_at)?;
+            Ok(ValType::Double)
+        }
+        HTTP_PARSE_QUERY_METHOD => {
+            if args.len() != 1 {
+                return Err(span_diag(
+                    span,
+                    "Http.parseQuery は query 文字列 1 引数です",
+                ));
+            }
+            if infer_expr(ctx, &args[0], where_at)? != ValType::String {
+                return Err(span_diag(span, "Http.parseQuery の引数は string です"));
+            }
+            Ok(ValType::MapInstance {
+                key_type: PRIMITIVE_STRING.to_string(),
+                value_type: PRIMITIVE_STRING.to_string(),
+            })
+        }
+        HTTP_GET_METHOD => {
+            if args.len() != 1 {
+                return Err(span_diag(span, "Http.get は URL 文字列 1 引数です"));
+            }
+            if infer_expr(ctx, &args[0], where_at)? != ValType::String {
+                return Err(span_diag(span, "Http.get の引数は string です"));
+            }
+            Ok(ValType::String)
+        }
+        _ => Err(span_diag(
+            span,
+            format!(
+                "Http.{method} は未対応です。組み込みは Http.serve / Http.parseQuery / Http.get です（import 不要）"
             ),
         )),
     }

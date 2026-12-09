@@ -412,7 +412,17 @@ fn expr_uses_map(expr: &Expr) -> bool {
         Expr::New { type_name, .. } => type_name == MAP_BUILTIN,
         Expr::AnonStructLit { .. } => false,
         Expr::Call { args, .. } => args.iter().any(expr_uses_map),
-        Expr::MethodCall { receiver, args, .. } => {
+        Expr::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
+            if let Expr::Variable { name, .. } = receiver.as_ref() {
+                if name == "Http" && method == "parseQuery" {
+                    return true;
+                }
+            }
             expr_uses_map(receiver) || args.iter().any(expr_uses_map)
         }
         Expr::Binary { left, right, .. } => expr_uses_map(left) || expr_uses_map(right),
@@ -557,6 +567,25 @@ fn inject_runtime_externs(extern_fns: &mut std::collections::HashMap<String, Fun
         is_extern: true,
     };
     extern_fns.entry(eq.name.clone()).or_insert(eq);
+    let route_match_int = FunctionAst {
+        name: "naxus_http_route_param_match_int".to_string(),
+        params: vec![
+            MethodParam {
+                name: "pattern".to_string(),
+                type_name: "string".to_string(),
+            },
+            MethodParam {
+                name: "path".to_string(),
+                type_name: "string".to_string(),
+            },
+        ],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns
+        .entry(route_match_int.name.clone())
+        .or_insert(route_match_int);
     let route_match = FunctionAst {
         name: "naxus_http_route_param_match".to_string(),
         params: vec![
@@ -595,6 +624,49 @@ fn inject_runtime_externs(extern_fns: &mut std::collections::HashMap<String, Fun
     extern_fns
         .entry(route_int.name.clone())
         .or_insert(route_int);
+    let route_string = FunctionAst {
+        name: "naxus_http_route_param_string".to_string(),
+        params: vec![
+            MethodParam {
+                name: "pattern".to_string(),
+                type_name: "string".to_string(),
+            },
+            MethodParam {
+                name: "path".to_string(),
+                type_name: "string".to_string(),
+            },
+        ],
+        return_type_name: "string".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns
+        .entry(route_string.name.clone())
+        .or_insert(route_string);
+    let parse_query = FunctionAst {
+        name: "naxus_http_parse_query".to_string(),
+        params: vec![MethodParam {
+            name: "query".to_string(),
+            type_name: "string".to_string(),
+        }],
+        return_type_name: "native".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns
+        .entry(parse_query.name.clone())
+        .or_insert(parse_query);
+    let http_get = FunctionAst {
+        name: "naxus_http_get".to_string(),
+        params: vec![MethodParam {
+            name: "url".to_string(),
+            type_name: "string".to_string(),
+        }],
+        return_type_name: "string".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns.entry(http_get.name.clone()).or_insert(http_get);
 }
 
 #[cfg(test)]

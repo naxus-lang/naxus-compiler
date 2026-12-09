@@ -134,13 +134,19 @@ post10=$(curl -sf -X POST http://127.0.0.1:19080/api/users -H 'Content-Type: app
 test "${post10}" = "id=10,tags"
 user42=$(curl -sf http://127.0.0.1:19080/api/users/42 || true)
 test "${user42}" = "user=42"
+user42ct=$(curl -s -D - -o /dev/null http://127.0.0.1:19080/api/users/42 | tr -d '\r' | grep -i '^content-type:' || true)
+test "${user42ct}" = "Content-Type: application/json"
+tag=$(curl -sf http://127.0.0.1:19080/api/tags/world || true)
+test "${tag}" = "world"
+echoqv=$(curl -sf 'http://127.0.0.1:19080/api/echo-q?q=hi' || true)
+test "${echoqv}" = "hi"
 badjson=$(curl -s -X POST http://127.0.0.1:19080/api/users -H 'Content-Type: application/json' -d 'not-json' || true)
 test "${badjson}" = "bad json"
 wrongct=$(curl -s -X POST http://127.0.0.1:19080/api/users -H 'Content-Type: text/plain' -d '{"id":7}' || true)
 test "${wrongct}" = "unsupported media type"
 echoq=$(curl -sf 'http://127.0.0.1:19080/api/echo?q=hello' || true)
 test "${echoq}" = "q=hello"
-echo "aot-http: GET / => ${body}, GET /health => ${health}, GET /nope => ${nf}, POST /api/users => ${post}, collections => ${post8}, tags => ${post10}, GET /api/users/42 => ${user42}, bad json => ${badjson}, wrong ct => ${wrongct}, echo query => ${echoq}"
+echo "aot-http: GET / => ${body}, GET /health => ${health}, GET /nope => ${nf}, POST /api/users => ${post}, collections => ${post8}, tags route => ${tag}, echo-q => ${echoqv}, GET /api/users/42 => ${user42} (${user42ct}), bad json => ${badjson}, wrong ct => ${wrongct}, echo query => ${echoq}"
 """
 
 [tasks.nx-bench]

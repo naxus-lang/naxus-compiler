@@ -7,11 +7,12 @@ class HealthController {
 
   @Get("/")
   getHello() {
-    return new HttpResponse { status: 200.0, body: this.hello.message() };
+    return new HttpResponse { status: 200.0, body: this.hello.message(), contentType: "" };
   }
 
   @Get("/health")
   getHealth() {
-    return new HttpResponse { status: 200.0, body: "ok" };
+    return new HttpResponse { status: 200.0, body: "ok", contentType: "" };
   }
+
 }

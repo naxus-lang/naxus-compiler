@@ -1,4 +1,5 @@
 struct HttpResponse {
   status: double;
   body: string;
+  contentType: string;
 }

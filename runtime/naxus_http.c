@@ -26,7 +26,10 @@ extern double naxus_map_set_string(void *inst, const NaxusString *key, const Nax
 typedef struct {
     double status;
     const NaxusString *body;
+    const NaxusString *content_type;
 } NaxusHttpResponse;
+
+extern NaxusString *naxus_string_from_cstr(const char *s);
 
 typedef const NaxusHttpResponse *(*NaxusHttpHandleFn)(void *inst, const NaxusHttpRequest *req);
 
@@ -224,21 +227,225 @@ long long naxus_http_route_param_int(const NaxusString *pattern, const NaxusStri
     return route_param_int_cstr(pattern->data, path->data);
 }
 
-double naxus_http_route_param_match(const NaxusString *pattern, const NaxusString *path) {
+static int route_param_segment_ok(const char *pattern, const char *path) {
     if (pattern == NULL || path == NULL) {
-        return 0.0;
+        return 0;
     }
-    return naxus_http_route_param_int(pattern, path) >= 0 ? 1.0 : 0.0;
+    const char *colon = strrchr(pattern, ':');
+    if (colon == NULL || colon <= pattern || colon[-1] != '/') {
+        return strcmp(pattern, path) == 0;
+    }
+    size_t prefix_len = (size_t)(colon - pattern);
+    if (strncmp(pattern, path, prefix_len) != 0) {
+        return 0;
+    }
+    const char *param = path + prefix_len;
+    if (*param == '\0' || strchr(param, '/') != NULL) {
+        return 0;
+    }
+    return 1;
 }
 
-static void send_response(int fd, int code, const char *status, const char *body, size_t body_len) {
-    char hdr[256];
+static int route_param_segment_copy(const char *pattern, const char *path, char *buf, size_t cap) {
+    if (buf == NULL || cap == 0 || !route_param_segment_ok(pattern, path)) {
+        if (cap > 0) {
+            buf[0] = '\0';
+        }
+        return 0;
+    }
+    const char *colon = strrchr(pattern, ':');
+    const char *param = path + (size_t)(colon - pattern);
+    size_t n = strlen(param);
+    if (n >= cap) {
+        n = cap - 1;
+    }
+    memcpy(buf, param, n);
+    buf[n] = '\0';
+    return 1;
+}
+
+double naxus_http_route_param_match(const NaxusString *pattern, const NaxusString *path) {
+    if (pattern == NULL || path == NULL || pattern->data == NULL || path->data == NULL) {
+        return 0.0;
+    }
+    return route_param_segment_ok(pattern->data, path->data) ? 1.0 : 0.0;
+}
+
+double naxus_http_route_param_match_int(const NaxusString *pattern, const NaxusString *path) {
+    if (pattern == NULL || path == NULL || pattern->data == NULL || path->data == NULL) {
+        return 0.0;
+    }
+    return route_param_int_cstr(pattern->data, path->data) >= 0 ? 1.0 : 0.0;
+}
+
+NaxusString *naxus_http_route_param_string(const NaxusString *pattern, const NaxusString *path) {
+    static char buf[512];
+    if (pattern == NULL || path == NULL || pattern->data == NULL || path->data == NULL) {
+        return naxus_string_from_cstr("");
+    }
+    if (!route_param_segment_copy(pattern->data, path->data, buf, sizeof(buf))) {
+        return naxus_string_from_cstr("");
+    }
+    return naxus_string_from_cstr(buf);
+}
+
+void *naxus_http_parse_query(const NaxusString *query) {
+    void *map = naxus_map_new();
+    if (query == NULL || query->data == NULL || query->len == 0) {
+        return map;
+    }
+    char work[1024];
+    size_t n = query->len;
+    if (n >= sizeof(work)) {
+        n = sizeof(work) - 1;
+    }
+    memcpy(work, query->data, n);
+    work[n] = '\0';
+    char *p = work;
+    while (p != NULL && *p != '\0') {
+        char *amp = strchr(p, '&');
+        if (amp != NULL) {
+            *amp = '\0';
+        }
+        char *eq = strchr(p, '=');
+        char key_buf[256];
+        char val_buf[512];
+        if (eq == NULL) {
+            snprintf(key_buf, sizeof(key_buf), "%s", p);
+            val_buf[0] = '\0';
+        } else {
+            *eq = '\0';
+            snprintf(key_buf, sizeof(key_buf), "%s", p);
+            snprintf(val_buf, sizeof(val_buf), "%s", eq + 1);
+        }
+        NaxusString key = { key_buf, strlen(key_buf) };
+        NaxusString val = { val_buf, strlen(val_buf) };
+        naxus_map_set_string(map, &key, &val);
+        if (amp == NULL) {
+            break;
+        }
+        p = amp + 1;
+    }
+    return map;
+}
+
+static int parse_http_url(
+    const char *url,
+    char *host,
+    size_t host_cap,
+    uint16_t *port,
+    char *path,
+    size_t path_cap) {
+    const char *p = url;
+    if (strncmp(p, "http://", 7) != 0) {
+        return 0;
+    }
+    p += 7;
+    const char *slash = strchr(p, '/');
+    const char *host_end = slash != NULL ? slash : p + strlen(p);
+    const char *colon = memchr(p, ':', (size_t)(host_end - p));
+    size_t host_len;
+    if (colon != NULL && colon < host_end) {
+        host_len = (size_t)(colon - p);
+        char port_buf[8];
+        size_t plen = (size_t)(host_end - colon - 1);
+        if (plen >= sizeof(port_buf)) {
+            return 0;
+        }
+        memcpy(port_buf, colon + 1, plen);
+        port_buf[plen] = '\0';
+        *port = (uint16_t)atoi(port_buf);
+    } else {
+        host_len = (size_t)(host_end - p);
+        *port = 80;
+    }
+    if (host_len == 0 || host_len >= host_cap) {
+        return 0;
+    }
+    memcpy(host, p, host_len);
+    host[host_len] = '\0';
+    if (slash == NULL || slash[1] == '\0') {
+        snprintf(path, path_cap, "/");
+    } else {
+        snprintf(path, path_cap, "%s", slash);
+    }
+    return 1;
+}
+
+NaxusString *naxus_http_get(const NaxusString *url) {
+    if (url == NULL || url->data == NULL) {
+        return naxus_string_from_cstr("");
+    }
+    char host[256];
+    char path[512];
+    uint16_t port = 80;
+    if (!parse_http_url(url->data, host, sizeof(host), &port, path, sizeof(path))) {
+        return naxus_string_from_cstr("");
+    }
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) {
+        return naxus_string_from_cstr("");
+    }
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+        close(sock);
+        return naxus_string_from_cstr("");
+    }
+    if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(sock);
+        return naxus_string_from_cstr("");
+    }
+    char req[768];
+    int req_len = snprintf(
+        req,
+        sizeof(req),
+        "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n",
+        path,
+        host);
+    if (req_len <= 0 || (size_t)req_len >= sizeof(req)) {
+        close(sock);
+        return naxus_string_from_cstr("");
+    }
+    if (send(sock, req, (size_t)req_len, 0) < 0) {
+        close(sock);
+        return naxus_string_from_cstr("");
+    }
+    static char resp[4096];
+    ssize_t n = recv(sock, resp, sizeof(resp) - 1, 0);
+    close(sock);
+    if (n <= 0) {
+        return naxus_string_from_cstr("");
+    }
+    resp[n] = '\0';
+    const char *sep = strstr(resp, "\r\n\r\n");
+    if (sep == NULL) {
+        return naxus_string_from_cstr("");
+    }
+    return naxus_string_from_cstr(sep + 4);
+}
+
+static void send_response(
+    int fd,
+    int code,
+    const char *status,
+    const char *content_type,
+    const char *body,
+    size_t body_len) {
+    const char *ctype = content_type;
+    if (ctype == NULL || ctype[0] == '\0') {
+        ctype = "text/plain";
+    }
+    char hdr[384];
     int hlen = snprintf(
         hdr,
         sizeof(hdr),
-        "HTTP/1.1 %d %s\r\nContent-Type: text/plain\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
         code,
         status,
+        ctype,
         body_len);
     if (hlen > 0) {
         send(fd, hdr, (size_t)hlen, 0);
@@ -297,7 +504,7 @@ double naxus_http_serve(double port, void *inst, NaxusHttpHandleFn handle) {
         char query_buf[512];
         if (!parse_request_line(buf, (size_t)n, method_buf, sizeof(method_buf), path_buf, sizeof(path_buf))) {
             static const char bad[] = "Bad Request";
-            send_response(cli, 400, "Bad Request", bad, sizeof(bad) - 1);
+            send_response(cli, 400, "Bad Request", NULL, bad, sizeof(bad) - 1);
             close(cli);
             continue;
         }
@@ -348,6 +555,7 @@ double naxus_http_serve(double port, void *inst, NaxusHttpHandleFn handle) {
         const char *status = "Not Found";
         const char *body = "";
         size_t body_len = 0;
+        const char *content_type = NULL;
         if (resp != NULL) {
             code = (int)resp->status;
             if (code >= 100 && code < 600) {
@@ -363,8 +571,11 @@ double naxus_http_serve(double port, void *inst, NaxusHttpHandleFn handle) {
                 body = resp->body->data;
                 body_len = resp->body->len;
             }
+            if (resp->content_type != NULL && resp->content_type->data != NULL) {
+                content_type = resp->content_type->data;
+            }
         }
-        send_response(cli, code, status, body, body_len);
+        send_response(cli, code, status, content_type, body, body_len);
         close(cli);
     }
     close(srv);

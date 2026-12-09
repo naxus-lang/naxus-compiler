@@ -15,6 +15,12 @@ use crate::sem::types::{
     HTTP_RESPONSE_STRUCT,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathParamKind {
+    Int,
+    String,
+}
+
 #[derive(Debug, Clone)]
 pub struct HttpRoute {
     pub http_method: String,
@@ -22,8 +28,8 @@ pub struct HttpRoute {
     pub handler_method: String,
     /// `@HttpCompose` 時に `this.<field>.method()` へ委譲するフィールド名。
     pub delegate_field: Option<String>,
-    /// パス末尾の `/:name`（`GET` の `int` 仮引数と対応）。
-    pub path_param: Option<String>,
+    /// パス末尾の `/:name` と仮引数型（`int` / `string`）。
+    pub path_param: Option<(String, PathParamKind)>,
     /// 合成 `handle` が `req` をハンドラに渡す（`POST` / `GET(req: HttpRequest)`）。
     pub handler_passes_req: bool,
 }
@@ -127,12 +133,18 @@ pub fn accumulate_http(
         } else if let Some(ref pname) = path_param {
             if method.params.len() != 1 {
                 return Err(format!(
-                    "class {class_name}.{method_name}(): `@Get(\"…/:{pname}\")` は int 仮引数 1 個が必要です"
+                    "class {class_name}.{method_name}(): `@Get(\"…/:{pname}\")` は仮引数 1 個が必要です"
                 ));
             }
-            if method.params[0].type_name != "int" || method.params[0].name != *pname {
+            if method.params[0].name != *pname {
                 return Err(format!(
-                    "class {class_name}.{method_name}(): パスパラメータ `:{pname}` と同名の `int` 仮引数が必要です"
+                    "class {class_name}.{method_name}(): パスパラメータ `:{pname}` と同名の仮引数が必要です"
+                ));
+            }
+            if method.params[0].type_name != "int" && method.params[0].type_name != "string" {
+                return Err(format!(
+                    "class {class_name}.{method_name}(): パスパラメータ `:{pname}` の仮引数は `int` または `string` です（いま: `{}`）",
+                    method.params[0].type_name
                 ));
             }
         } else if method.params.len() == 1 {
@@ -146,6 +158,14 @@ pub fn accumulate_http(
                 "class {class_name}.{method_name}(): `@Get` 付きメソッドは仮引数なし、または `{HTTP_REQUEST_STRUCT}` 1 個です"
             ));
         }
+        let path_param = path_param.map(|pname| {
+            let kind = if method.params[0].type_name == "int" {
+                PathParamKind::Int
+            } else {
+                PathParamKind::String
+            };
+            (pname, kind)
+        });
         let handler_passes_req = is_post
             || (!is_post
                 && path_param.is_none()
@@ -319,8 +339,8 @@ pub fn synthetic_http_handle_method(routes: &[HttpRoute]) -> MethodDecl {
                 name: "req".to_string(),
                 span: None,
             }]
-        } else if route.path_param.is_some() {
-            vec![route_param_int_expr(route)]
+        } else if let Some((_, kind)) = route.path_param {
+            vec![route_param_expr(route, kind)]
         } else {
             vec![]
         };
@@ -353,6 +373,7 @@ pub fn synthetic_http_handle_method(routes: &[HttpRoute]) -> MethodDecl {
         struct_fields: vec![
             ("status".to_string(), Expr::Number(404.0)),
             ("body".to_string(), Expr::String("Not Found".to_string())),
+            ("contentType".to_string(), Expr::String(String::new())),
         ],
         span: None,
     }));
@@ -380,13 +401,16 @@ fn route_match_expr(route: &HttpRoute) -> Expr {
         callee: "naxus_string_eq".to_string(),
         args: vec![req_field(field), Expr::String(lit.to_string())],
     };
-    let path_cond = if route.path_param.is_some() {
-        Expr::Call {
+    let path_cond = match route.path_param {
+        Some((_, PathParamKind::Int)) => Expr::Call {
+            callee: "naxus_http_route_param_match_int".to_string(),
+            args: vec![Expr::String(route.path.clone()), req_field("path")],
+        },
+        Some((_, PathParamKind::String)) => Expr::Call {
             callee: "naxus_http_route_param_match".to_string(),
             args: vec![Expr::String(route.path.clone()), req_field("path")],
-        }
-    } else {
-        str_eq("path", &route.path)
+        },
+        None => str_eq("path", &route.path),
     };
     Expr::Binary {
         op: "*".to_string(),
@@ -395,19 +419,21 @@ fn route_match_expr(route: &HttpRoute) -> Expr {
     }
 }
 
-fn route_param_int_expr(route: &HttpRoute) -> Expr {
+fn route_param_expr(route: &HttpRoute, kind: PathParamKind) -> Expr {
+    let path_arg = Expr::Field {
+        object: Box::new(Expr::Variable {
+            name: "req".to_string(),
+            span: None,
+        }),
+        field: "path".to_string(),
+    };
+    let callee = match kind {
+        PathParamKind::Int => "naxus_http_route_param_int",
+        PathParamKind::String => "naxus_http_route_param_string",
+    };
     Expr::Call {
-        callee: "naxus_http_route_param_int".to_string(),
-        args: vec![
-            Expr::String(route.path.clone()),
-            Expr::Field {
-                object: Box::new(Expr::Variable {
-                    name: "req".to_string(),
-                    span: None,
-                }),
-                field: "path".to_string(),
-            },
-        ],
+        callee: callee.to_string(),
+        args: vec![Expr::String(route.path.clone()), path_arg],
     }
 }
 
