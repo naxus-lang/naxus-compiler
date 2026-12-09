@@ -18,11 +18,16 @@ pub use parse::parser;
 pub use program::{load, naming};
 pub use sem::check;
 pub use sem::di;
+pub use sem::decorators::http::{synthetic_http_handle_method, HttpRoute};
+pub use sem::decorators::{
+    is_decorator_definition_class, registered_handler_names, DecoratorArtifacts, META_DECORATOR_NAME,
+};
+pub use diagnostic::DiagnosticSeverity;
 pub use sem::layout;
 pub use sem::types::{
-    entry_run_return_type, extern_param_types, extern_return_type, method_param_types,
-    method_return_type, ValType, HTTP_HANDLE_METHOD, HTTP_REQUEST_STRUCT, HTTP_RESPONSE_STRUCT,
-    HTTP_SERVE_METHOD,
+    entry_run_return_type, extern_param_types, extern_return_type, infer_method_return,
+    method_param_types, method_return_type, ValType, HTTP_HANDLE_METHOD, HTTP_REQUEST_STRUCT,
+    HTTP_RESPONSE_STRUCT, HTTP_SERVE_METHOD,
 };
 
 pub use ast::Program;

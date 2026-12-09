@@ -209,6 +209,7 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
             }
         }
         let (field_name, recv_class) = match receiver.as_ref() {
+            Expr::This => (String::new(), ctx.class.name.clone()),
             Expr::Field { object, field } => {
                 if !matches!(object.as_ref(), Expr::This) {
                     return Err(err(

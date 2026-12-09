@@ -6,10 +6,11 @@ use naxus_syntax::ast::{
     Block, ClassDecl, Expr, FunctionAst, Program, Stmt, StructDecl, TopLevel,
 };
 use naxus_syntax::di::{provider_order, resolve, ResolvedDi};
+use naxus_syntax::synthetic_http_handle_method;
 use naxus_syntax::layout::arena_layout;
 use naxus_syntax::{
-    entry_run_return_type, extern_param_types, extern_return_type, method_param_types,
-    method_return_type, ValType,
+    entry_run_return_type, extern_param_types, extern_return_type, infer_method_return,
+    method_param_types, method_return_type, ValType,
 };
 use naxus_syntax::HTTP_RESPONSE_STRUCT;
 
@@ -167,6 +168,13 @@ fn emit_class_methods(
             out.push_str(&emit_class_method(di, class, method, string_literals)?);
             out.push('\n');
         }
+        if let Some(routes) = di.decorator_artifacts.http_routes.get(name) {
+            if !routes.is_empty() {
+                let handle = synthetic_http_handle_method(routes);
+                out.push_str(&emit_class_method(di, class, &handle, string_literals)?);
+                out.push('\n');
+            }
+        }
     }
     if let Some(map_class) = di.classes.get("Map") {
         if di.providers.iter().any(|n| n == "Map") {
@@ -215,8 +223,7 @@ fn emit_class_method(
     if class.name == "Map" {
         return emit_builtin_map_method(di, method);
     }
-    let return_type = method_return_type(di, &class.name, &method.name)
-        .map_err(|d| d.to_string())?;
+    let return_type = infer_method_return(di, class, method).map_err(|d| d.to_string())?;
     let param_types = method_param_types(di, method).map_err(|d| d.to_string())?;
     let mut param_names = vec!["this".to_string()];
     param_names.extend(method.params.iter().map(|p| p.name.clone()));
@@ -1162,8 +1169,22 @@ impl<'a> FnEmit<'a> {
                     return Err(format!("未定義の変数です: {name}"));
                 }
                 let (recv_ptr, recv_class) = match receiver.as_ref() {
+                    Expr::This => {
+                        let class_name = self
+                            .method_ctx
+                            .as_ref()
+                            .ok_or_else(|| {
+                                "メソッド呼び出しはクラスメソッド内のみです".to_string()
+                            })?
+                            .class_name
+                            .clone();
+                        ("%this".to_string(), class_name)
+                    }
                     Expr::Field { object, field } => self.emit_field_ptr(object, field)?,
-                    _ => return Err("メソッド呼び出しのレシーバが不正です（this.フィールド.method() を想定）".to_string()),
+                    _ => return Err(
+                        "メソッド呼び出しのレシーバが不正です（this または this.フィールド.method() を想定）"
+                            .to_string(),
+                    ),
                 };
                 let di = self
                     .di

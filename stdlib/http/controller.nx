@@ -1,0 +1,5 @@
+@decorator()
+class Controller {
+  constructor(prefix: string) {
+  }
+}

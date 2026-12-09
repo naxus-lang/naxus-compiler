@@ -7,6 +7,7 @@ pub const MAP_BUILTIN: &str = "Map";
 pub fn synthetic_map_class() -> ClassDecl {
     let stub = |name: &str, params: Vec<(&str, &str)>, ret_stmt: Stmt| MethodDecl {
         name: name.to_string(),
+        decorators: vec![],
         params: params
             .into_iter()
             .map(|(n, ty)| MethodParam {
@@ -20,6 +21,7 @@ pub fn synthetic_map_class() -> ClassDecl {
     };
     ClassDecl {
         name: MAP_BUILTIN.to_string(),
+        decorators: vec![],
         ctor_params: vec![],
         methods: vec![
             stub(

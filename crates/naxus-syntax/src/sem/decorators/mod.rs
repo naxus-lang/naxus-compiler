@@ -1,0 +1,307 @@
+//! コンパイル時デコレータ基盤（組み込みは `@decorator()` のみ）。
+
+pub mod http;
+mod registry;
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::{ClassDecl, CtorParam, Decorator, Expr};
+use crate::diagnostic::Diagnostic;
+use crate::sem::di::ResolvedDi;
+pub use http::HttpRoute;
+pub use registry::registered_handler_names;
+
+pub const META_DECORATOR_NAME: &str = "decorator";
+
+/// `@decorator()` 付きデコレータ定義 class か（load / sem 共有）。
+pub fn is_decorator_definition_class(class: &ClassDecl) -> bool {
+    class.decorators.iter().any(is_meta_decorator)
+}
+
+#[derive(Debug, Clone)]
+pub struct DecoratorDefinition {
+    pub class_name: String,
+    pub ctor_params: Vec<CtorParam>,
+}
+
+#[derive(Debug, Clone)]
+pub enum DecoratorSite {
+    Class { class_name: String },
+    Method {
+        class_name: String,
+        method_name: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct DecoratorApplication {
+    pub site: DecoratorSite,
+    pub decorator_name: String,
+    pub args: Vec<Expr>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DecoratorArtifacts {
+    pub http_routes: HashMap<String, Vec<HttpRoute>>,
+}
+
+pub fn process_decorators(
+    classes: &HashMap<String, ClassDecl>,
+) -> Result<(DecoratorArtifacts, Vec<Diagnostic>), String> {
+    let definitions = collect_definitions(classes)?;
+    let mut warnings = Vec::new();
+    let applications = collect_applications(classes, &definitions, &mut warnings)?;
+
+    let registered = registry::registered_handler_names();
+    for app in &applications {
+        if !registered.contains(app.decorator_name.as_str()) {
+            warnings.push(Diagnostic::warning(format!(
+                "デコレータ `{}` に compile-time handler が未登録のため、効果は適用されません",
+                app.decorator_name
+            )));
+        }
+    }
+
+    let mut artifacts = DecoratorArtifacts::default();
+    registry::run_registered_handlers(&applications, classes, &definitions, &mut artifacts)?;
+
+    Ok((artifacts, warnings))
+}
+
+fn collect_definitions(
+    classes: &HashMap<String, ClassDecl>,
+) -> Result<HashMap<String, DecoratorDefinition>, String> {
+    let mut defs = HashMap::new();
+    for class in classes.values() {
+        if class.name == META_DECORATOR_NAME {
+            return Err(format!(
+                "class 名 `{META_DECORATOR_NAME}` は組み込みメタデコレータ用に予約されています"
+            ));
+        }
+        if !is_decorator_definition_class(class) {
+            continue;
+        }
+        validate_meta_decorator_class(class)?;
+        if defs.contains_key(&class.name) {
+            return Err(format!("内部エラー: デコレータ定義が重複: {}", class.name));
+        }
+        defs.insert(
+            class.name.clone(),
+            DecoratorDefinition {
+                class_name: class.name.clone(),
+                ctor_params: class.ctor_params.clone(),
+            },
+        );
+    }
+    Ok(defs)
+}
+
+fn is_meta_decorator(dec: &Decorator) -> bool {
+    dec.name == META_DECORATOR_NAME
+}
+
+fn validate_meta_decorator_class(class: &ClassDecl) -> Result<(), String> {
+    let metas: Vec<_> = class
+        .decorators
+        .iter()
+        .filter(|d| is_meta_decorator(d))
+        .collect();
+    if metas.len() != 1 {
+        return Err(format!(
+            "class {}: デコレータ定義には `@decorator()` を 1 個だけ付けてください",
+            class.name
+        ));
+    }
+    let meta = metas[0];
+    if !meta.paren {
+        return Err(format!(
+            "class {}: メタデコレータは `@decorator()` の形で書いてください（`()` 必須）",
+            class.name
+        ));
+    }
+    if !meta.args.is_empty() {
+        return Err(format!(
+            "class {}: `@decorator()` に引数は書けません",
+            class.name
+        ));
+    }
+    for dec in &class.decorators {
+        if !is_meta_decorator(dec) {
+            return Err(format!(
+                "class {}: デコレータ定義 class に `@decorator()` 以外のデコレータは付けられません",
+                class.name
+            ));
+        }
+    }
+    if class.methods.iter().any(|m| !m.decorators.is_empty()) {
+        return Err(format!(
+            "class {}: デコレータ定義 class のメソッドにデコレータは付けられません（MVP）",
+            class.name
+        ));
+    }
+    Ok(())
+}
+
+fn collect_applications(
+    classes: &HashMap<String, ClassDecl>,
+    definitions: &HashMap<String, DecoratorDefinition>,
+    _warnings: &mut Vec<Diagnostic>,
+) -> Result<Vec<DecoratorApplication>, String> {
+    let def_class_names: HashSet<_> = definitions.keys().cloned().collect();
+    let mut out = Vec::new();
+
+    for class in classes.values() {
+        if def_class_names.contains(&class.name) {
+            continue;
+        }
+        for dec in &class.decorators {
+            if is_meta_decorator(dec) {
+                return Err(format!(
+                    "class {}: `@decorator()` はデコレータ定義 class にだけ付けられます",
+                    class.name
+                ));
+            }
+            let def = resolve_application(dec, definitions)?;
+            validate_application_args(dec, def)?;
+            out.push(DecoratorApplication {
+                site: DecoratorSite::Class {
+                    class_name: class.name.clone(),
+                },
+                decorator_name: dec.name.clone(),
+                args: dec.args.clone(),
+            });
+        }
+        for method in &class.methods {
+            for dec in &method.decorators {
+                if is_meta_decorator(dec) {
+                    return Err(format!(
+                        "class {}.{}(): `@decorator()` は class にだけ付けられます",
+                        class.name, method.name
+                    ));
+                }
+                let def = resolve_application(dec, definitions)?;
+                validate_application_args(dec, def)?;
+                out.push(DecoratorApplication {
+                    site: DecoratorSite::Method {
+                        class_name: class.name.clone(),
+                        method_name: method.name.clone(),
+                    },
+                    decorator_name: dec.name.clone(),
+                    args: dec.args.clone(),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn resolve_application<'a>(
+    dec: &Decorator,
+    definitions: &'a HashMap<String, DecoratorDefinition>,
+) -> Result<&'a DecoratorDefinition, String> {
+    if !dec.paren {
+        return Err(format!(
+            "デコレータ `@{}` は `@{}(...)` の形で書いてください（`()` 必須）",
+            dec.name, dec.name
+        ));
+    }
+    definitions.get(&dec.name).ok_or_else(|| {
+        format!(
+            "デコレータ `@{}` の定義 class がありません（`@decorator()` 付き class `{}` を import してください）",
+            dec.name, dec.name
+        )
+    })
+}
+
+fn validate_application_args(dec: &Decorator, def: &DecoratorDefinition) -> Result<(), String> {
+    if def.class_name == "Controller" {
+        return http::validate_controller_args(dec);
+    }
+    if dec.args.len() != def.ctor_params.len() {
+        return Err(format!(
+            "デコレータ `@{}` の引数は {} 個です（いま: {}）",
+            def.class_name,
+            def.ctor_params.len(),
+            dec.args.len()
+        ));
+    }
+    for (arg, param) in dec.args.iter().zip(&def.ctor_params) {
+        validate_const_arg(arg, &param.type_name)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_const_arg(arg: &Expr, type_name: &str) -> Result<(), String> {
+    match type_name {
+        "string" => {
+            if !matches!(arg, Expr::String(_)) {
+                return Err("デコレータ引数は string リテラルである必要があります".to_string());
+            }
+        }
+        "double" => {
+            if !matches!(arg, Expr::Number(_)) {
+                return Err("デコレータ引数は double リテラルである必要があります".to_string());
+            }
+        }
+        other => return Err(format!("デコレータ定義の未対応 ctor 型です: {other}")),
+    }
+    Ok(())
+}
+
+pub(crate) fn string_from_arg(expr: &Expr) -> Result<String, String> {
+    match expr {
+        Expr::String(s) => Ok(s.clone()),
+        _ => Err("デコレータ引数は文字列リテラルである必要があります".to_string()),
+    }
+}
+
+pub fn validate_http_after_resolve(
+    di: &ResolvedDi,
+    artifacts: &DecoratorArtifacts,
+) -> Result<(), String> {
+    http::validate_routes(di, &artifacts.http_routes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserved_meta_class_name() {
+        use std::collections::HashMap;
+        let mut classes = HashMap::new();
+        classes.insert(
+            META_DECORATOR_NAME.to_string(),
+            ClassDecl {
+                name: META_DECORATOR_NAME.to_string(),
+                decorators: vec![Decorator {
+                    name: META_DECORATOR_NAME.to_string(),
+                    args: vec![],
+                    paren: true,
+                }],
+                ctor_params: vec![],
+                methods: vec![],
+            },
+        );
+        let err = collect_definitions(&classes).expect_err("reserved");
+        assert!(err.contains("予約"));
+    }
+
+    #[test]
+    fn meta_requires_paren() {
+        let mut c = ClassDecl {
+            name: "Get".to_string(),
+            decorators: vec![Decorator {
+                name: "decorator".to_string(),
+                args: vec![],
+                paren: false,
+            }],
+            ctor_params: vec![],
+            methods: vec![],
+        };
+        let m = validate_meta_decorator_class(&c);
+        assert!(m.is_err());
+        c.decorators[0].paren = true;
+        assert!(validate_meta_decorator_class(&c).is_ok());
+    }
+}

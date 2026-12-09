@@ -158,8 +158,6 @@ fn load_file(
         }
     }
 
-    loaded_files.insert(canonical.clone());
-
     for import in unit.imports {
         let resolved = resolve_import_path(&canonical, &import.path)?;
         load_file(
@@ -194,6 +192,7 @@ fn load_file(
         }
     }
 
+    loaded_files.insert(canonical.clone());
     visiting.remove(&canonical);
     Ok(())
 }
@@ -285,6 +284,15 @@ fn validate_ctor_dependencies(
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| owner.clone());
         for param in &class.ctor_params {
+            if crate::sem::decorators::is_decorator_definition_class(class) {
+                if !matches!(param.type_name.as_str(), "string" | "double") {
+                    return Err(format!(
+                        "{from}: デコレータ定義 class の ctor は string / double のみです（いま: `{}`）",
+                        param.type_name
+                    ));
+                }
+                continue;
+            }
             if is_primitive_type(&param.type_name) {
                 return Err(format!(
                     "{from}: ctor の型 `{ty}` は MVP では未対応です（依存注入はクラス型のみ）",
