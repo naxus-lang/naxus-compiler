@@ -4,6 +4,7 @@ use crate::ast::{Block, ClassDecl, MethodDecl, MethodParam, Stmt, StructDecl, St
 
 pub const MAP_BUILTIN: &str = "Map";
 pub const LIST_BUILTIN: &str = "List";
+pub const PG_CONNECTION_BUILTIN: &str = "PgConnection";
 
 /// 組み込み `Map` の `setPoint` / `getPointInto` 型検査用（ユーザーが定義していないときのみ注入）。
 pub fn synthetic_point_struct() -> StructDecl {
@@ -106,6 +107,37 @@ pub fn synthetic_list_class() -> ClassDecl {
                 vec![("index", "int")],
                 Stmt::Return(crate::ast::Expr::Int(0)),
             ),
+        ],
+    }
+}
+
+/// 組み込み Postgres 接続（`PgConnection.open` とインスタンスメソッドは codegen / ランタイム）。
+pub fn synthetic_pg_connection_class() -> ClassDecl {
+    let stub = |name: &str, params: Vec<(&str, &str)>, ret_stmt: Stmt| MethodDecl {
+        name: name.to_string(),
+        decorators: vec![],
+        params: params
+            .into_iter()
+            .map(|(n, ty)| MethodParam {
+                name: n.to_string(),
+                type_name: ty.to_string(),
+            })
+            .collect(),
+        body: Block {
+            stmts: vec![ret_stmt],
+        },
+    };
+    ClassDecl {
+        name: PG_CONNECTION_BUILTIN.to_string(),
+        decorators: vec![],
+        ctor_params: vec![],
+        methods: vec![
+            stub(
+                "scalar",
+                vec![("sql", "string")],
+                Stmt::Return(crate::ast::Expr::Number(-1.0)),
+            ),
+            stub("close", vec![], Stmt::Return(crate::ast::Expr::Number(0.0))),
         ],
     }
 }

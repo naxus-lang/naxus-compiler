@@ -1,0 +1,13 @@
+import { PgAdapter } from './pg-adapter.nx';
+import { HttpGateway } from './http-gateway.nx';
+import { HttpRequest } from 'stdlib/http/http-request';
+import { HttpResponse } from 'stdlib/http/http-response';
+
+class App {
+  constructor(private adapter: PgAdapter, private http: HttpGateway) {}
+
+  run() {
+    Http.serve(19081.0, this.http);
+    return 0.0;
+  }
+}

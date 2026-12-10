@@ -1,7 +1,8 @@
+import { PgAdapter } from './pg-adapter.nx';
 import { PgService } from './pg-service.nx';
 
 class App {
-  constructor(private pg: PgService) {}
+  constructor(private adapter: PgAdapter, private pg: PgService) {}
 
   run() {
     return this.pg.probe();

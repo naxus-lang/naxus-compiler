@@ -8,9 +8,13 @@ use crate::ast::{
 use crate::diagnostic::Diagnostic;
 use crate::naming::class_to_kebab_stem;
 use crate::sem::builtin::{
-    synthetic_list_class, synthetic_map_class, synthetic_point_struct, LIST_BUILTIN, MAP_BUILTIN,
+    synthetic_list_class, synthetic_map_class, synthetic_pg_connection_class,
+    synthetic_point_struct, LIST_BUILTIN, MAP_BUILTIN, PG_CONNECTION_BUILTIN,
 };
-use crate::sem::decorators::{process_decorators, validate_http_after_resolve, DecoratorArtifacts};
+use crate::sem::decorators::{
+    process_decorators, transactional::validate_transactional_requires_pg, validate_http_after_resolve,
+    DecoratorArtifacts,
+};
 
 const ENTRY_CLASS: &str = "App";
 const ENTRY_METHOD: &str = "run";
@@ -76,6 +80,11 @@ pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
             "class {LIST_BUILTIN} は組み込みです（ユーザー定義の class {LIST_BUILTIN} は書けません）"
         ));
     }
+    if classes.contains_key(PG_CONNECTION_BUILTIN) {
+        return Err(format!(
+            "class {PG_CONNECTION_BUILTIN} は組み込みです（ユーザー定義の class {PG_CONNECTION_BUILTIN} は書けません）"
+        ));
+    }
     if program_uses_builtin_map(&program, &classes) {
         classes.insert(MAP_BUILTIN.to_string(), synthetic_map_class());
         if !structs.contains_key("Point") {
@@ -86,6 +95,10 @@ pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
         classes.insert(LIST_BUILTIN.to_string(), synthetic_list_class());
     }
     if program_uses_pg(&program, &classes) {
+        classes.insert(
+            PG_CONNECTION_BUILTIN.to_string(),
+            synthetic_pg_connection_class(),
+        );
         inject_pg_externs(&mut extern_fns);
     }
     if program_uses_builtin_map(&program, &classes) || program_uses_string_eq(&program, &classes) {
@@ -110,6 +123,7 @@ pub fn resolve(program: &Program) -> Result<ResolvedDi, String> {
         warnings: warnings.clone(),
     };
     validate_http_after_resolve(&di_stub, &decorator_artifacts)?;
+    validate_transactional_requires_pg(&providers, &decorator_artifacts)?;
 
     Ok(ResolvedDi {
         classes,
@@ -247,7 +261,17 @@ pub fn program_uses_pg(program: &Program, classes: &HashMap<String, ClassDecl>) 
 }
 
 fn class_uses_pg(class: &ClassDecl) -> bool {
+    if class.name == "Pg" || class.name == "PgAdapter" {
+        return true;
+    }
     for m in &class.methods {
+        if m.params.iter().any(|p| {
+            p.type_name == PG_CONNECTION_BUILTIN
+                || p.type_name == "Pg"
+                || p.type_name == "PgAdapter"
+        }) {
+            return true;
+        }
         if block_uses_pg(&m.body) {
             return true;
         }
@@ -297,13 +321,18 @@ fn expr_uses_pg(expr: &Expr) -> bool {
     match expr {
         Expr::MethodCall { receiver, method, args, .. } => {
             if let Expr::Variable { name, .. } = receiver.as_ref() {
-                if name == "Pg" {
-                    return matches!(method.as_str(), "connect" | "scalar" | "close");
+                if name == PG_CONNECTION_BUILTIN {
+                    return method.as_str() == "open";
                 }
             }
             expr_uses_pg(receiver) || args.iter().any(expr_uses_pg)
         }
-        Expr::Call { args, .. } => args.iter().any(expr_uses_pg),
+        Expr::Call { callee, args, .. } => {
+            if callee.starts_with("naxus_pg_") {
+                return true;
+            }
+            args.iter().any(expr_uses_pg)
+        }
         Expr::Binary { left, right, .. } => expr_uses_pg(left) || expr_uses_pg(right),
         Expr::Ternary {
             cond,
@@ -810,6 +839,126 @@ fn inject_pg_externs(extern_fns: &mut std::collections::HashMap<String, Function
         is_extern: true,
     };
     extern_fns.entry(scalar.name.clone()).or_insert(scalar);
+    let conn_open = FunctionAst {
+        name: "naxus_pg_connection_open".to_string(),
+        params: vec![MethodParam {
+            name: "conninfo".to_string(),
+            type_name: "string".to_string(),
+        }],
+        return_type_name: "native".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns
+        .entry(conn_open.name.clone())
+        .or_insert(conn_open);
+    let conn_scalar = FunctionAst {
+        name: "naxus_pg_connection_scalar".to_string(),
+        params: vec![
+            MethodParam {
+                name: "conn".to_string(),
+                type_name: "native".to_string(),
+            },
+            MethodParam {
+                name: "sql".to_string(),
+                type_name: "string".to_string(),
+            },
+        ],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns
+        .entry(conn_scalar.name.clone())
+        .or_insert(conn_scalar);
+    let conn_close = FunctionAst {
+        name: "naxus_pg_connection_close".to_string(),
+        params: vec![MethodParam {
+            name: "conn".to_string(),
+            type_name: "native".to_string(),
+        }],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns
+        .entry(conn_close.name.clone())
+        .or_insert(conn_close);
+    let ds_open = FunctionAst {
+        name: "naxus_pg_ds_open".to_string(),
+        params: vec![
+            MethodParam {
+                name: "owner".to_string(),
+                type_name: "native".to_string(),
+            },
+            MethodParam {
+                name: "conninfo".to_string(),
+                type_name: "string".to_string(),
+            },
+        ],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns.entry(ds_open.name.clone()).or_insert(ds_open);
+    let ds_close = FunctionAst {
+        name: "naxus_pg_ds_close".to_string(),
+        params: vec![MethodParam {
+            name: "owner".to_string(),
+            type_name: "native".to_string(),
+        }],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns.entry(ds_close.name.clone()).or_insert(ds_close);
+    let ds_select = FunctionAst {
+        name: "naxus_pg_ds_select".to_string(),
+        params: vec![
+            MethodParam {
+                name: "owner".to_string(),
+                type_name: "native".to_string(),
+            },
+            MethodParam {
+                name: "sql".to_string(),
+                type_name: "string".to_string(),
+            },
+        ],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns.entry(ds_select.name.clone()).or_insert(ds_select);
+    let ds_begin = FunctionAst {
+        name: "naxus_pg_ds_begin_request_txn".to_string(),
+        params: vec![MethodParam {
+            name: "owner".to_string(),
+            type_name: "native".to_string(),
+        }],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns
+        .entry(ds_begin.name.clone())
+        .or_insert(ds_begin);
+    let ds_end = FunctionAst {
+        name: "naxus_pg_ds_end_request_txn".to_string(),
+        params: vec![
+            MethodParam {
+                name: "owner".to_string(),
+                type_name: "native".to_string(),
+            },
+            MethodParam {
+                name: "commit".to_string(),
+                type_name: "double".to_string(),
+            },
+        ],
+        return_type_name: "double".to_string(),
+        body: None,
+        is_extern: true,
+    };
+    extern_fns.entry(ds_end.name.clone()).or_insert(ds_end);
 }
 
 #[cfg(test)]

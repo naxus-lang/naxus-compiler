@@ -7,6 +7,56 @@ typedef struct NaxusString {
     unsigned long len;
 } NaxusString;
 
+typedef struct NaxusPgConnection {
+    PGconn *conn;
+} NaxusPgConnection;
+
+typedef struct NaxusPgDsState {
+    void *owner;
+    NaxusPgConnection *connection;
+    int ds_open;
+    int txn_depth;
+} NaxusPgDsState;
+
+#define NAXUS_PG_DS_MAX_SLOTS 8
+static NaxusPgDsState g_ds_slots[NAXUS_PG_DS_MAX_SLOTS];
+
+static NaxusPgDsState *ds_find(void *owner) {
+    if (owner == NULL) {
+        return NULL;
+    }
+    for (int i = 0; i < NAXUS_PG_DS_MAX_SLOTS; i++) {
+        if (g_ds_slots[i].owner == owner) {
+            return &g_ds_slots[i];
+        }
+    }
+    return NULL;
+}
+
+static NaxusPgDsState *ds_alloc(void *owner) {
+    NaxusPgDsState *existing = ds_find(owner);
+    if (existing != NULL) {
+        return existing;
+    }
+    for (int i = 0; i < NAXUS_PG_DS_MAX_SLOTS; i++) {
+        if (g_ds_slots[i].owner == NULL) {
+            g_ds_slots[i].owner = owner;
+            g_ds_slots[i].connection = NULL;
+            g_ds_slots[i].ds_open = 0;
+            g_ds_slots[i].txn_depth = 0;
+            return &g_ds_slots[i];
+        }
+    }
+    return NULL;
+}
+
+static PGconn *ds_pgconn(NaxusPgDsState *st) {
+    if (st == NULL || st->connection == NULL || st->connection->conn == NULL) {
+        return NULL;
+    }
+    return st->connection->conn;
+}
+
 void *naxus_pg_connect(const NaxusString *conninfo) {
     if (conninfo == NULL || conninfo->data == NULL) {
         return NULL;
@@ -59,4 +109,132 @@ double naxus_pg_scalar(void *conn, const NaxusString *sql) {
     }
     PQclear(res);
     return out;
+}
+
+static double pg_exec_status(PGconn *conn, const char *sql) {
+    if (conn == NULL || sql == NULL) {
+        return -1.0;
+    }
+    PGresult *res = PQexec(conn, sql);
+    if (res == NULL) {
+        return -1.0;
+    }
+    ExecStatusType st = PQresultStatus(res);
+    PQclear(res);
+    if (st == PGRES_COMMAND_OK || st == PGRES_TUPLES_OK) {
+        return 0.0;
+    }
+    return -1.0;
+}
+
+NaxusPgConnection *naxus_pg_connection_open(const NaxusString *conninfo) {
+    void *raw = naxus_pg_connect(conninfo);
+    if (raw == NULL) {
+        return NULL;
+    }
+    NaxusPgConnection *out = (NaxusPgConnection *)malloc(sizeof(NaxusPgConnection));
+    if (out == NULL) {
+        naxus_pg_close(raw);
+        return NULL;
+    }
+    out->conn = (PGconn *)raw;
+    return out;
+}
+
+double naxus_pg_connection_scalar(NaxusPgConnection *c, const NaxusString *sql) {
+    if (c == NULL || c->conn == NULL) {
+        return -1.0;
+    }
+    return naxus_pg_scalar(c->conn, sql);
+}
+
+double naxus_pg_connection_close(NaxusPgConnection *c) {
+    if (c == NULL) {
+        return -1.0;
+    }
+    if (c->conn != NULL) {
+        PQfinish(c->conn);
+        c->conn = NULL;
+    }
+    free(c);
+    return 0.0;
+}
+
+double naxus_pg_ds_open(void *owner, const NaxusString *conninfo) {
+    NaxusPgDsState *st = ds_alloc(owner);
+    if (st == NULL) {
+        return -1.0;
+    }
+    if (st->ds_open) {
+        return 0.0;
+    }
+    NaxusPgConnection *c = naxus_pg_connection_open(conninfo);
+    if (c == NULL) {
+        return -1.0;
+    }
+    st->connection = c;
+    st->ds_open = 1;
+    st->txn_depth = 0;
+    return 0.0;
+}
+
+double naxus_pg_ds_close(void *owner) {
+    NaxusPgDsState *st = ds_find(owner);
+    if (st == NULL) {
+        return -1.0;
+    }
+    if (st->txn_depth > 0) {
+        PGconn *conn = ds_pgconn(st);
+        if (conn != NULL) {
+            pg_exec_status(conn, "ROLLBACK");
+        }
+        st->txn_depth = 0;
+    }
+    if (st->connection != NULL) {
+        naxus_pg_connection_close(st->connection);
+        st->connection = NULL;
+    }
+    st->ds_open = 0;
+    st->owner = NULL;
+    return 0.0;
+}
+
+double naxus_pg_ds_select(void *owner, const NaxusString *sql) {
+    NaxusPgDsState *st = ds_find(owner);
+    PGconn *conn = ds_pgconn(st);
+    if (st == NULL || !st->ds_open || conn == NULL) {
+        return -1.0;
+    }
+    return naxus_pg_scalar(conn, sql);
+}
+
+double naxus_pg_ds_begin_request_txn(void *owner) {
+    NaxusPgDsState *st = ds_find(owner);
+    PGconn *conn = ds_pgconn(st);
+    if (st == NULL || !st->ds_open || conn == NULL) {
+        return -1.0;
+    }
+    if (st->txn_depth > 0) {
+        return -2.0;
+    }
+    if (pg_exec_status(conn, "BEGIN") != 0.0) {
+        return -1.0;
+    }
+    st->txn_depth = 1;
+    return 0.0;
+}
+
+double naxus_pg_ds_end_request_txn(void *owner, double commit_flag) {
+    NaxusPgDsState *st = ds_find(owner);
+    PGconn *conn = ds_pgconn(st);
+    if (st == NULL || !st->ds_open || conn == NULL) {
+        return -1.0;
+    }
+    if (st->txn_depth == 0) {
+        return -1.0;
+    }
+    const char *sql = (commit_flag != 0.0) ? "COMMIT" : "ROLLBACK";
+    double rc = pg_exec_status(conn, sql);
+    st->txn_depth = 0;
+    return rc;
 }

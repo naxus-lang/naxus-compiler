@@ -10,8 +10,12 @@ use naxus_syntax::synthetic_http_handle_method;
 use naxus_syntax::layout::arena_layout;
 use naxus_syntax::{
     entry_run_return_type, extern_param_types, extern_return_type, infer_method_return,
-    method_param_types, method_return_type, struct_field_decl_type, ValType,
+    is_transactional_method, method_param_types, method_return_type, struct_field_decl_type,
+    ValType,
 };
+
+const PG_ADAPTER_CLASS: &str = "PgAdapter";
+const PG_TXN_OWNER_CLASS: &str = "Pg";
 use naxus_syntax::HTTP_RESPONSE_STRUCT;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -49,6 +53,14 @@ pub fn emit_module(program: &Program, storage: DiStorage) -> Result<String, Stri
     out.push_str("declare ptr @naxus_pg_connect(ptr)\n");
     out.push_str("declare double @naxus_pg_close(ptr)\n");
     out.push_str("declare double @naxus_pg_scalar(ptr, ptr)\n");
+    out.push_str("declare ptr @naxus_pg_connection_open(ptr)\n");
+    out.push_str("declare double @naxus_pg_connection_scalar(ptr, ptr)\n");
+    out.push_str("declare double @naxus_pg_connection_close(ptr)\n");
+    out.push_str("declare double @naxus_pg_ds_open(ptr, ptr)\n");
+    out.push_str("declare double @naxus_pg_ds_close(ptr)\n");
+    out.push_str("declare double @naxus_pg_ds_select(ptr, ptr)\n");
+    out.push_str("declare double @naxus_pg_ds_begin_request_txn(ptr)\n");
+    out.push_str("declare double @naxus_pg_ds_end_request_txn(ptr, double)\n");
     out.push_str("declare double @naxus_map_set_string(ptr, ptr, ptr)\n");
     out.push_str("declare ptr @naxus_map_get_string(ptr, ptr)\n");
     out.push_str("declare double @naxus_map_set_point(ptr, ptr, ptr)\n");
@@ -319,6 +331,9 @@ fn emit_class_method(
     if class.name == "List" {
         return Err("内部エラー: 組み込み List は codegen 定義を持ちません".to_string());
     }
+    if class.name == "PgConnection" {
+        return Err("内部エラー: 組み込み PgConnection は codegen 定義を持ちません".to_string());
+    }
     let return_type = infer_method_return(di, class, method).map_err(|d| d.to_string())?;
     let param_types = method_param_types(di, method).map_err(|d| d.to_string())?;
     let mut param_names = vec!["this".to_string()];
@@ -331,6 +346,8 @@ fn emit_class_method(
         .map(|(i, p)| (p.name.clone(), (i as u32, p.type_name.clone())))
         .collect();
 
+    let transactional =
+        is_transactional_method(&di.decorator_artifacts, &class.name, &method.name);
     let mut emit = FnEmit::new_method(
         &param_names,
         param_types,
@@ -341,7 +358,11 @@ fn emit_class_method(
         di,
         return_type,
         string_literals,
+        transactional,
     );
+    if emit.transactional {
+        emit.emit_transactional_begin()?;
+    }
     emit.emit_block(&method.body, false)?;
     if !emit.returned {
         return Err("メソッドは return で終わる必要があります".to_string());
@@ -361,7 +382,11 @@ fn emit_class_method(
             ValType::Int => s.push_str(&format!(", i64 %{}", p.name)),
             ValType::Bool => s.push_str(&format!(", i8 %{}", p.name)),
             ValType::Struct(_) => s.push_str(&format!(", ptr %{}", p.name)),
-            ValType::String | ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
+            ValType::String
+            | ValType::Native
+            | ValType::MapInstance { .. }
+            | ValType::ListInstance { .. }
+            | ValType::PgConnectionInstance => {
                 s.push_str(&format!(", ptr %{}", p.name))
             }
             ValType::Nullable(inner) if matches!(inner.as_ref(), ValType::String) => {
@@ -455,6 +480,14 @@ fn emit_inits_and_run(
         emit_init_call(s, class_name, class, inst, instances)?;
     }
 
+    if di.providers.iter().any(|p| p == PG_ADAPTER_CLASS) {
+        if let Some(inst) = instances.get(PG_ADAPTER_CLASS) {
+            s.push_str(&format!(
+                "  call double @{PG_ADAPTER_CLASS}_open(ptr {inst})\n"
+            ));
+        }
+    }
+
     let entry_ptr = instances
         .get(&di.entry_class)
         .ok_or_else(|| "エントリクラスのインスタンスがありません".to_string())?;
@@ -475,13 +508,25 @@ fn emit_inits_and_run(
         ValType::Struct(_) => {
             return Err("App.run() の戻りに struct は使えません（MVP）".to_string());
         }
-        ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
-            return Err("App.run() の戻りに native / Map / List は使えません".to_string());
+        ValType::Native
+        | ValType::MapInstance { .. }
+        | ValType::ListInstance { .. }
+        | ValType::PgConnectionInstance => {
+            return Err("App.run() の戻りに native / Map / List / PgConnection は使えません".to_string());
         }
         ValType::Nullable(_) => {
             return Err("App.run() の戻りは double または string である必要があります".to_string());
         }
     }
+
+    if di.providers.iter().any(|p| p == PG_ADAPTER_CLASS) {
+        if let Some(inst) = instances.get(PG_ADAPTER_CLASS) {
+            s.push_str(&format!(
+                "  call double @{PG_ADAPTER_CLASS}_close(ptr {inst})\n"
+            ));
+        }
+    }
+
     Ok(())
 }
 
@@ -582,6 +627,8 @@ struct FnEmit<'a> {
     return_type: ValType,
     string_literals: &'a mut Vec<String>,
     last_json_decode_ok: Option<String>,
+    transactional: bool,
+    txn_pg_owner: Option<String>,
 }
 
 impl<'a> FnEmit<'a> {
@@ -597,6 +644,7 @@ impl<'a> FnEmit<'a> {
             None,
             ValType::Double,
             string_literals,
+            false,
         )
     }
 
@@ -607,6 +655,7 @@ impl<'a> FnEmit<'a> {
         di: &'a ResolvedDi,
         return_type: ValType,
         string_literals: &'a mut Vec<String>,
+        transactional: bool,
     ) -> Self {
         Self::new_inner(
             args,
@@ -615,7 +664,62 @@ impl<'a> FnEmit<'a> {
             Some(di),
             return_type,
             string_literals,
+            transactional,
         )
+    }
+
+    fn emit_transactional_begin(&mut self) -> Result<(), String> {
+        if !self.transactional {
+            return Ok(());
+        }
+        if self.txn_pg_owner.is_some() {
+            return Ok(());
+        }
+        let (class_name, pg_idx) = {
+            let ctx = self
+                .method_ctx
+                .as_ref()
+                .ok_or_else(|| "内部エラー: transactional メソッド ctx がありません".to_string())?;
+            let idx = ctx
+                .fields
+                .values()
+                .find(|(_, ty)| ty.as_str() == PG_TXN_OWNER_CLASS)
+                .map(|(index, _)| *index)
+                .ok_or_else(|| {
+                    format!(
+                        "class {}: @Transactional には ctor 注入の {PG_TXN_OWNER_CLASS} フィールドが必要です",
+                        ctx.class_name
+                    )
+                })?;
+            (ctx.class_name.clone(), idx)
+        };
+        let tmp_gep = self.fresh_tmp();
+        let tmp_load = self.fresh_tmp();
+        self.emit_line(format!(
+            "  {tmp_gep} = getelementptr {}, ptr %this, i32 0, i32 {pg_idx}",
+            type_name_mangled(&class_name)
+        ));
+        self.emit_line(format!("  {tmp_load} = load ptr, ptr {tmp_gep}, align 8"));
+        self.txn_pg_owner = Some(tmp_load.clone());
+        self.emit_line(format!(
+            "  call double @naxus_pg_ds_begin_request_txn(ptr {tmp_load})"
+        ));
+        Ok(())
+    }
+
+    fn emit_transactional_end(&mut self) -> Result<(), String> {
+        if !self.transactional {
+            return Ok(());
+        }
+        let Some(ds) = self.txn_pg_owner.as_ref() else {
+            return Err(
+                "@Transactional を使うには DI グラフに Pg が必要です".to_string(),
+            );
+        };
+        self.emit_line(format!(
+            "  call double @naxus_pg_ds_end_request_txn(ptr {ds}, double 1.0)"
+        ));
+        Ok(())
     }
 
     fn new_inner(
@@ -625,6 +729,7 @@ impl<'a> FnEmit<'a> {
         di: Option<&'a ResolvedDi>,
         return_type: ValType,
         string_literals: &'a mut Vec<String>,
+        transactional: bool,
     ) -> Self {
         let param_names = args.iter().map(|a| (a.clone(), ())).collect();
         Self {
@@ -645,6 +750,8 @@ impl<'a> FnEmit<'a> {
             return_type,
             string_literals,
             last_json_decode_ok: None,
+            transactional,
+            txn_pg_owner: None,
         }
     }
 
@@ -722,13 +829,25 @@ impl<'a> FnEmit<'a> {
                     self.local_allocas.insert(name.to_string(), (v, ty));
                     return Ok(());
                 }
+                if matches!(receiver.as_ref(), Expr::Variable { name, .. } if name == "PgConnection")
+                    && method == "open"
+                {
+                    let (v, ty) = self.emit_expr(init_expr)?;
+                    self.local_allocas.insert(name.to_string(), (v, ty));
+                    return Ok(());
+                }
             }
         }
-        let ty = if let Some(init_expr) = init {
-            self.emit_expr(init_expr)?.1
+        let (init_val, ty) = if let Some(init_expr) = init {
+            self.emit_expr(init_expr)?
         } else {
-            ValType::Double
+            (String::new(), ValType::Double)
         };
+        if matches!(ty, ValType::PgConnectionInstance) {
+            self.local_allocas
+                .insert(name.to_string(), (init_val, ty));
+            return Ok(());
+        }
         let ptr = self.fresh_tmp();
         match ty {
             ValType::Double => {
@@ -763,15 +882,17 @@ impl<'a> FnEmit<'a> {
             ValType::ListInstance { .. } => {
                 return Err("内部エラー: List は Json.decode 等で初期化してください".to_string());
             }
+            ValType::PgConnectionInstance => {
+                return Err("内部エラー: PgConnection は let の右辺式で直接保持します".to_string());
+            }
             ValType::Nullable(_) => {
                 return Err("let に nullable 型は使えません（MVP は struct フィールドのみ）".to_string());
             }
         }
         self.local_allocas
             .insert(name.to_string(), (ptr.clone(), ty.clone()));
-        if let Some(init_expr) = init {
-            let (v, _) = self.emit_expr(init_expr)?;
-            self.store_val(&ptr, ty, &v)?;
+        if init.is_some() {
+            self.store_val(&ptr, ty, &init_val)?;
         }
         Ok(())
     }
@@ -795,7 +916,10 @@ impl<'a> FnEmit<'a> {
             ValType::Struct(struct_name) => {
                 self.emit_struct_copy(ptr, val, &struct_name)?;
             }
-            ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
+            ValType::Native
+            | ValType::MapInstance { .. }
+            | ValType::ListInstance { .. }
+            | ValType::PgConnectionInstance => {
                 self.emit_line(format!("  store ptr {val}, ptr {ptr}, align 8"));
             }
             ValType::Nullable(_) => {
@@ -1009,7 +1133,11 @@ impl<'a> FnEmit<'a> {
             ValType::Bool => {
                 self.emit_line(format!("  {tmp} = load i8, ptr {ptr}, align 1"));
             }
-            ValType::String | ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
+            ValType::String
+            | ValType::Native
+            | ValType::MapInstance { .. }
+            | ValType::ListInstance { .. }
+            | ValType::PgConnectionInstance => {
                 self.emit_line(format!("  {tmp} = load ptr, ptr {ptr}, align 8"));
             }
             ValType::Struct(_) => {
@@ -1044,6 +1172,7 @@ impl<'a> FnEmit<'a> {
             }
             Stmt::Return(expr) => {
                 let (v, _) = self.emit_expr(expr)?;
+                self.emit_transactional_end()?;
                 if matches!(
                     &self.return_type,
                     ValType::Struct(name) if name == HTTP_RESPONSE_STRUCT
@@ -1277,8 +1406,8 @@ impl<'a> FnEmit<'a> {
             ValType::ListInstance { .. } | ValType::MapInstance { .. } => {
                 self.emit_line(format!("  {loaded} = load ptr, ptr {gep}, align 8"));
             }
-            ValType::Native => {
-                return Err("struct フィールドに native は使えません".to_string());
+            ValType::Native | ValType::PgConnectionInstance => {
+                return Err("struct フィールドに native / PgConnection は使えません".to_string());
             }
             ValType::Nullable(inner) if matches!(inner.as_ref(), ValType::String) => {
                 self.emit_line(format!("  {loaded} = load ptr, ptr {gep}, align 8"));
@@ -1508,44 +1637,56 @@ impl<'a> FnEmit<'a> {
             ValType::ListInstance { .. } | ValType::MapInstance { .. } => {
                 self.emit_line(format!("  store ptr {v}, ptr {gep}, align 8"));
             }
-            ValType::Native | ValType::Nullable(_) => {
+            ValType::Native | ValType::PgConnectionInstance | ValType::Nullable(_) => {
                 return Err("struct リテラルに未対応のフィールド型です".to_string());
             }
         }
         Ok(())
     }
 
-    fn emit_pg_connect(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
+    fn emit_pg_connection_open(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
         if args.len() != 1 {
-            return Err("Pg.connect は 1 引数です".to_string());
+            return Err("PgConnection.open は 1 引数です".to_string());
         }
         let (info, _) = self.emit_expr(&args[0])?;
         let tmp = self.fresh_tmp();
-        self.emit_line(format!("  {tmp} = call ptr @naxus_pg_connect(ptr {info})"));
-        Ok((tmp, ValType::Native))
-    }
-
-    fn emit_pg_close(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
-        if args.len() != 1 {
-            return Err("Pg.close は 1 引数です".to_string());
-        }
-        let (conn, _) = self.emit_expr(&args[0])?;
-        let tmp = self.fresh_tmp();
-        self.emit_line(format!("  {tmp} = call double @naxus_pg_close(ptr {conn})"));
-        Ok((tmp, ValType::Double))
-    }
-
-    fn emit_pg_scalar(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
-        if args.len() != 2 {
-            return Err("Pg.scalar は 2 引数です".to_string());
-        }
-        let (conn, _) = self.emit_expr(&args[0])?;
-        let (sql, _) = self.emit_expr(&args[1])?;
-        let tmp = self.fresh_tmp();
         self.emit_line(format!(
-            "  {tmp} = call double @naxus_pg_scalar(ptr {conn}, ptr {sql})"
+            "  {tmp} = call ptr @naxus_pg_connection_open(ptr {info})"
         ));
-        Ok((tmp, ValType::Double))
+        Ok((tmp, ValType::PgConnectionInstance))
+    }
+
+    fn emit_user_pg_connection_method(
+        &mut self,
+        recv_ptr: String,
+        method: &str,
+        args: &[Expr],
+    ) -> Result<(String, ValType), String> {
+        let tmp = self.fresh_tmp();
+        match method {
+            "scalar" => {
+                if args.len() != 1 {
+                    return Err("PgConnection.scalar は SQL 1 引数です".to_string());
+                }
+                let (sql, _) = self.emit_expr(&args[0])?;
+                self.emit_line(format!(
+                    "  {tmp} = call double @naxus_pg_connection_scalar(ptr {recv_ptr}, ptr {sql})"
+                ));
+                Ok((tmp, ValType::Double))
+            }
+            "close" => {
+                if !args.is_empty() {
+                    return Err("PgConnection.close に引数は付けられません".to_string());
+                }
+                self.emit_line(format!(
+                    "  {tmp} = call double @naxus_pg_connection_close(ptr {recv_ptr})"
+                ));
+                Ok((tmp, ValType::Double))
+            }
+            _ => Err(format!(
+                "PgConnection ではメソッド {method} は使えません（scalar / close のみ）"
+            )),
+        }
     }
 
     fn emit_kv_set(&mut self, args: &[Expr]) -> Result<(String, ValType), String> {
@@ -1632,6 +1773,9 @@ impl<'a> FnEmit<'a> {
                             ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
                                 Err("メソッド仮引数に Map / List は使えません".to_string())
                             }
+                            ValType::PgConnectionInstance => {
+                                Ok((format!("%{name}"), ty.clone()))
+                            }
                             ValType::Nullable(inner) if matches!(inner.as_ref(), ValType::String) => {
                                 Ok((format!("%{name}"), ty.clone()))
                             }
@@ -1649,7 +1793,8 @@ impl<'a> FnEmit<'a> {
                     match ty {
                         ValType::Struct(_)
                         | ValType::MapInstance { .. }
-                        | ValType::ListInstance { .. } => Ok((ptr, ty)),
+                        | ValType::ListInstance { .. }
+                        | ValType::PgConnectionInstance => Ok((ptr, ty)),
                         _ => Ok((self.load_local(&ptr, &ty), ty)),
                     }
                 } else {
@@ -1720,15 +1865,13 @@ impl<'a> FnEmit<'a> {
                             "Http.{method} は未対応です。組み込みは Http.serve / Http.parseQuery / Http.get です（import 不要）"
                         ));
                     }
-                    if name == "Pg" {
-                        return match method.as_str() {
-                            "connect" => self.emit_pg_connect(args),
-                            "close" => self.emit_pg_close(args),
-                            "scalar" => self.emit_pg_scalar(args),
-                            _ => Err(format!(
-                                "Pg.{method} は未対応です。組み込みは Pg.connect / Pg.scalar / Pg.close のみです（import 不要）"
-                            )),
-                        };
+                    if name == "PgConnection" {
+                        if method == "open" {
+                            return self.emit_pg_connection_open(args);
+                        }
+                        return Err(format!(
+                            "PgConnection.{method} は未対応です。組み込みは PgConnection.open のみです"
+                        ));
                     }
                     if name == "Kv" {
                         return match method.as_str() {
@@ -1749,6 +1892,18 @@ impl<'a> FnEmit<'a> {
                         self.local_allocas.get(name).cloned()
                     {
                         return self.emit_user_list_method(recv_ptr, method, args, &element_type);
+                    }
+                    if let Some((recv_ptr, ValType::PgConnectionInstance)) =
+                        self.local_allocas.get(name).cloned()
+                    {
+                        return self.emit_user_pg_connection_method(recv_ptr, method, args);
+                    }
+                    if self.param_val_types.get(name) == Some(&ValType::PgConnectionInstance) {
+                        return self.emit_user_pg_connection_method(
+                            format!("%{name}"),
+                            method,
+                            args,
+                        );
                     }
                     return Err(format!("未定義の変数です: {name}"));
                 }
@@ -1819,7 +1974,11 @@ impl<'a> FnEmit<'a> {
                         ValType::Int => arg_vals.push(format!("i64 {v}")),
                         ValType::Bool => arg_vals.push(format!("i8 {v}")),
                         ValType::Struct(_) => arg_vals.push(format!("ptr {v}")),
-                        ValType::String | ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
+                        ValType::String
+                        | ValType::Native
+                        | ValType::MapInstance { .. }
+                        | ValType::ListInstance { .. }
+                        | ValType::PgConnectionInstance => {
                             arg_vals.push(format!("ptr {v}"))
                         }
                         ValType::Nullable(_) => {
@@ -1887,7 +2046,11 @@ impl<'a> FnEmit<'a> {
                     "  {phi} = phi i8 [ {then_val}, %{then_label} ], [ {else_val}, %{else_label} ]"
                 ));
             }
-            ValType::String | ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
+            ValType::String
+            | ValType::Native
+            | ValType::MapInstance { .. }
+            | ValType::ListInstance { .. }
+            | ValType::PgConnectionInstance => {
                 self.emit_line(format!(
                     "  {phi} = phi ptr [ {then_val}, %{then_label} ], [ {else_val}, %{else_label} ]"
                 ));
@@ -2297,6 +2460,9 @@ impl<'a> FnEmit<'a> {
                 ValType::MapInstance { .. } | ValType::ListInstance { .. } => {
                     return Err("Map メソッド引数に Map / List は渡せません".to_string())
                 }
+                ValType::PgConnectionInstance => {
+                    return Err("Map メソッド引数に PgConnection は渡せません".to_string())
+                }
                 ValType::Nullable(_) => {
                     return Err("nullable を Map メソッド引数に渡せません（MVP）".to_string());
                 }
@@ -2481,7 +2647,11 @@ fn llvm_val_type(ty: &ValType) -> &'static str {
         ValType::Double => "double",
         ValType::Int => "i64",
         ValType::Bool => "i8",
-        ValType::String | ValType::Native | ValType::MapInstance { .. } | ValType::ListInstance { .. } => "ptr",
+        ValType::String
+        | ValType::Native
+        | ValType::MapInstance { .. }
+        | ValType::ListInstance { .. }
+        | ValType::PgConnectionInstance => "ptr",
         ValType::Struct(_) => "ptr",
         ValType::Nullable(inner) if matches!(inner.as_ref(), ValType::String) => "ptr",
         ValType::Nullable(_) => "i8",

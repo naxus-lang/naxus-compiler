@@ -2,6 +2,7 @@
 
 pub mod http;
 mod registry;
+pub mod transactional;
 
 use std::collections::{HashMap, HashSet};
 
@@ -43,6 +44,8 @@ pub struct DecoratorApplication {
 #[derive(Debug, Clone, Default)]
 pub struct DecoratorArtifacts {
     pub http_routes: HashMap<String, Vec<HttpRoute>>,
+    /// `@Transactional` 付き (class, method)。
+    pub transactional_methods: HashSet<(String, String)>,
 }
 
 pub fn process_decorators(
@@ -219,6 +222,9 @@ fn validate_application_args(dec: &Decorator, def: &DecoratorDefinition) -> Resu
     }
     if def.class_name == "HttpCompose" {
         return http::validate_http_compose_args(dec);
+    }
+    if def.class_name == "Transactional" {
+        return transactional::validate_transactional_args(dec.args.len());
     }
     if dec.args.len() != def.ctor_params.len() {
         return Err(format!(

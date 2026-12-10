@@ -1,0 +1,11 @@
+import { Get } from '../../stdlib/http/get.nx';
+import { HttpResponse } from '../../stdlib/http/http-response.nx';
+
+class HealthController {
+  constructor() {}
+
+  @Get("/health")
+  getHealth() {
+    return new HttpResponse { status: 200.0, body: "ok", contentType: "" };
+  }
+}

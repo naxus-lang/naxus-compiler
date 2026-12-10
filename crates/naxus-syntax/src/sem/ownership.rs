@@ -30,7 +30,12 @@ impl OwnershipCtx<'_> {
 pub fn is_copy_type(ty: &ValType) -> bool {
     matches!(
         ty,
-        ValType::Double | ValType::Int | ValType::Bool | ValType::String | ValType::Native
+        ValType::Double
+            | ValType::Int
+            | ValType::Bool
+            | ValType::String
+            | ValType::Native
+            | ValType::PgConnectionInstance
             | ValType::Nullable(_)
     )
 }

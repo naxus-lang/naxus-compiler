@@ -1,0 +1,15 @@
+class Pg {
+  constructor(private settings: PgSettings) {}
+
+  connect() {
+    return naxus_pg_ds_open(this, this.settings.conninfo());
+  }
+
+  disconnect() {
+    return naxus_pg_ds_close(this);
+  }
+
+  select(sql: string) {
+    return naxus_pg_ds_select(this, sql);
+  }
+}

@@ -210,13 +210,13 @@ fn check_pg_foo_unsupported() {
         r#"
 class App {
   run() {
-    Pg.foo();
+    PgConnection.foo();
     return 0;
   }
 }
 "#,
     );
-    assert_check_err(&fx.main_path(), &["Pg.foo", "未対応"]);
+    assert_check_err(&fx.main_path(), &["PgConnection.foo", "未対応"]);
 }
 
 #[test]

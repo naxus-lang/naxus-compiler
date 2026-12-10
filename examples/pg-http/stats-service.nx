@@ -1,0 +1,12 @@
+import { Pg } from 'stdlib/db/pg';
+import { PgSettings } from '../pg/pg-settings.nx';
+import { Transactional } from 'stdlib/db/transactional';
+
+class StatsService {
+  constructor(private pg: Pg) {}
+
+  @Transactional()
+  probe() {
+    return this.pg.select("SELECT 1");
+  }
+}

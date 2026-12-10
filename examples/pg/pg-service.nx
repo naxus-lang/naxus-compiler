@@ -1,8 +1,11 @@
+import { Pg } from 'stdlib/db/pg';
+import { Transactional } from 'stdlib/db/transactional';
+
 class PgService {
+  constructor(private pg: Pg) {}
+
+  @Transactional()
   probe() {
-    let conn = Pg.connect("host=127.0.0.1 port=5432 dbname=postgres connect_timeout=2");
-    let n = Pg.scalar(conn, "SELECT 1");
-    Pg.close(conn);
-    return n;
+    return this.pg.select("SELECT 1");
   }
 }

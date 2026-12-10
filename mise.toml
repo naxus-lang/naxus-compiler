@@ -189,7 +189,7 @@ target/debug/naxus compile examples/pg/main.nx
 """
 
 [tasks.aot-pg]
-description = "Pg.connect + SELECT 1（要 libpq と 127.0.0.1:5432 の Postgres）"
+description = "PgConnection.open + SELECT 1（要 libpq と 127.0.0.1:5432 の Postgres）"
 depends = ["nx-pg"]
 run = """
 set -eu
@@ -218,6 +218,10 @@ set +e
 code=$?
 set -e
 echo "aot-pg exit code (shell, low 8 bits): ${code}"
+if test "${code}" -eq 255; then
+  echo "aot-pg: 接続/SQL 失敗（戻り -1.0）。conninfo の user= や pg_hba を確認（OS ユーザー名は既定で使われる）"
+  exit 1
+fi
 test "${code}" -eq 1
 echo "aot-pg: SELECT 1 => App.run 戻り 1.0（shell exit ${code}）"
 """

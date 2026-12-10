@@ -1,0 +1,5 @@
+class PgSettings {
+  conninfo() {
+    return "host=127.0.0.1 port=5432 dbname=postgres user=postgres connect_timeout=2";
+  }
+}

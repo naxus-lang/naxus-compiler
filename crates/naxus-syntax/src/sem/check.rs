@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{Block, ClassDecl, Expr, MethodDecl, Stmt};
 use crate::di::ResolvedDi;
 use crate::diagnostic::Diagnostic;
-use crate::sem::builtin::{LIST_BUILTIN, MAP_BUILTIN};
+use crate::sem::builtin::{LIST_BUILTIN, MAP_BUILTIN, PG_CONNECTION_BUILTIN};
 use crate::sem::ownership::{check_expr_uses_locals, check_return_ownership, OwnershipCtx};
 use crate::sem::types::{
     entry_run_return_type, infer_expr, infer_method_return, is_primitive_type,
@@ -17,7 +17,10 @@ const ALLOWED_BINOPS: &[&str] = &["+", "-", "*", "/", "<", ">", "<=", ">=", "=="
 
 pub fn check(di: &ResolvedDi) -> Result<(), Diagnostic> {
     for class in di.classes.values() {
-        if class.name == MAP_BUILTIN || class.name == LIST_BUILTIN {
+        if class.name == MAP_BUILTIN
+            || class.name == LIST_BUILTIN
+            || class.name == PG_CONNECTION_BUILTIN
+        {
             continue;
         }
         for method in &class.methods {
@@ -203,13 +206,21 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
     } = expr
     {
         if let Expr::Variable { name, .. } = receiver.as_ref() {
-            if name == "console" || name == "Http" || name == "Kv" || name == "Json" || name == "Pg" {
+            if name == "console"
+                || name == "Http"
+                || name == "Kv"
+                || name == "Json"
+                || name == PG_CONNECTION_BUILTIN
+            {
                 infer_expr(&ctx.types_ctx(), expr, where_at)?;
                 return Ok(());
             }
             if matches!(
                 ctx.local_types.get(name),
                 Some(ValType::MapInstance { .. } | ValType::ListInstance { .. })
+            ) || matches!(
+                ctx.local_types.get(name).or_else(|| ctx.param_types.get(name)),
+                Some(ValType::PgConnectionInstance)
             ) {
                 infer_expr(&ctx.types_ctx(), expr, where_at)?;
                 return Ok(());

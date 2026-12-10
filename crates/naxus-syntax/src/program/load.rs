@@ -280,20 +280,50 @@ fn expected_type_from_path(path: &Path) -> Result<String, String> {
     Ok(kebab_stem_to_class(stem))
 }
 
+fn find_stdlib_root(start: &Path) -> Option<PathBuf> {
+    let mut dir = start.to_path_buf();
+    loop {
+        let stdlib = dir.join("stdlib");
+        if stdlib.is_dir() {
+            return Some(stdlib);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
 fn resolve_import_path(from_file: &Path, import_path: &str) -> Result<PathBuf, String> {
-    let parent = from_file
+    let canonical_from = from_file
+        .canonicalize()
+        .map_err(|_| format!("import の基準ファイルを解決できません: {}", from_file.display()))?;
+    let parent = canonical_from
         .parent()
         .ok_or_else(|| "import の基準ディレクトリがありません".to_string())?;
-    let candidate = parent.join(import_path);
-    candidate
-        .canonicalize()
-        .map_err(|_| {
+
+    let candidate = if let Some(rest) = import_path.strip_prefix("stdlib/") {
+        let stdlib = find_stdlib_root(parent).ok_or_else(|| {
             format!(
-                "{}: import を解決できません: '{import_path}'（{} が見つかりません。`.nx` 拡張子と相対パスを確認してください）",
-                from_file.display(),
-                candidate.display()
+                "{}: import 'stdlib/…' を解決できません（リポジトリ直下の stdlib/ が見つかりません）",
+                from_file.display()
             )
-        })
+        })?;
+        let mut path = stdlib.join(rest);
+        if path.extension().is_none() {
+            path.set_extension("nx");
+        }
+        path
+    } else {
+        parent.join(import_path)
+    };
+
+    candidate.canonicalize().map_err(|_| {
+        format!(
+            "{}: import を解決できません: '{import_path}'（{} が見つかりません。`stdlib/db/pg` または `./foo.nx` を確認してください）",
+            from_file.display(),
+            candidate.display()
+        )
+    })
 }
 
 fn validate_ctor_dependencies(

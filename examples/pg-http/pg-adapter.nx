@@ -1,0 +1,14 @@
+import { Pg } from 'stdlib/db/pg';
+import { PgSettings } from '../pg/pg-settings.nx';
+
+class PgAdapter {
+  constructor(private settings: PgSettings, private pg: Pg) {}
+
+  open() {
+    return this.pg.connect();
+  }
+
+  close() {
+    return this.pg.disconnect();
+  }
+}

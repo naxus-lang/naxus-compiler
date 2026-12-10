@@ -22,6 +22,7 @@ pub use sem::decorators::http::{synthetic_http_handle_method, HttpRoute};
 pub use sem::decorators::{
     is_decorator_definition_class, registered_handler_names, DecoratorArtifacts, META_DECORATOR_NAME,
 };
+pub use sem::decorators::transactional::is_transactional_method;
 pub use diagnostic::DiagnosticSeverity;
 pub use sem::json::{
     coerce_field, coerce_json_object_to_struct, coerce_struct_field, parse_json_body_for_struct,

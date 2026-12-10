@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::ast::{Block, ClassDecl, Expr, MethodDecl, Stmt, StructDecl, StructField};
 use crate::di::ResolvedDi;
 use crate::diagnostic::Diagnostic;
-use crate::sem::builtin::MAP_BUILTIN;
+use crate::sem::builtin::{MAP_BUILTIN, PG_CONNECTION_BUILTIN};
 
 pub const LIST_BUILTIN: &str = "List";
 
@@ -24,7 +24,6 @@ pub const HTTP_REQUEST_STRUCT: &str = "HttpRequest";
 pub const HTTP_RESPONSE_STRUCT: &str = "HttpResponse";
 
 const KV_BUILTIN: &str = "Kv";
-const PG_BUILTIN: &str = "Pg";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValType {
@@ -38,6 +37,8 @@ pub enum ValType {
     MapInstance { key_type: String, value_type: String },
     /// 組み込み `List<T>`（JSON デコード・将来の式用）。
     ListInstance { element_type: String },
+    /// 組み込み `PgConnection.open` の戻り（不透明ハンドル、`ptr`）。
+    PgConnectionInstance,
     /// `field?: T`（`T` はプリミティブ）。値が無い状態を `null` で表す。
     Nullable(Box<ValType>),
 }
@@ -286,10 +287,18 @@ fn resolve_method_param_type(di: &ResolvedDi, type_name: &str) -> Result<ValType
     } else {
         type_name
     };
+    if base == PG_CONNECTION_BUILTIN {
+        let inner = ValType::PgConnectionInstance;
+        return if nullable {
+            Ok(ValType::Nullable(Box::new(inner)))
+        } else {
+            Ok(inner)
+        };
+    }
     let inner = resolve_named_type(di, base)?;
     if di.classes.contains_key(base) {
         return Err(Diagnostic::new(format!(
-            "メソッド仮引数にクラス型 `{base}` は使えません（struct・プリミティブ・nullable のみ）"
+            "メソッド仮引数にクラス型 `{base}` は使えません（struct・プリミティブ・nullable・PgConnection のみ）"
         )));
     }
     if nullable {
@@ -521,8 +530,16 @@ pub(crate) fn infer_expr(
                 if name == KV_BUILTIN {
                     return infer_kv_builtin(ctx, method, args, span, where_at);
                 }
-                if name == PG_BUILTIN {
-                    return infer_pg_builtin(ctx, method, args, span, where_at);
+                if name == PG_CONNECTION_BUILTIN {
+                    if method == "open" {
+                        return infer_pg_connection_open(ctx, args, span, where_at);
+                    }
+                    return Err(span_diag(
+                        span,
+                        format!(
+                            "PgConnection.{method} は未対応です。組み込みは PgConnection.open のみです（インスタンスは conn.scalar / conn.close）"
+                        ),
+                    ));
                 }
                 if name == "Json" && method == "decode" {
                     return infer_json_decode(ctx, type_args, args, span, where_at);
@@ -577,6 +594,11 @@ pub(crate) fn infer_expr(
                 }
                 if let Some(ValType::ListInstance { element_type }) = ctx.locals.get(name) {
                     return infer_list_instance_method(ctx, method, args, span, where_at, element_type);
+                }
+                if ctx.locals.get(name) == Some(&ValType::PgConnectionInstance)
+                    || ctx.params.get(name) == Some(&ValType::PgConnectionInstance)
+                {
+                    return infer_pg_connection_instance_method(ctx, method, args, span, where_at);
                 }
                 return Err(err(where_at, format!("未定義の変数です: {name}")));
             }
@@ -1064,7 +1086,28 @@ fn infer_json_decode(
     Ok(ValType::Struct(st.clone()))
 }
 
-fn infer_pg_builtin(
+fn infer_pg_connection_open(
+    ctx: &MethodTypes<'_>,
+    args: &[Expr],
+    span: &Option<crate::ast::SourceSpan>,
+    where_at: &str,
+) -> Result<ValType, Diagnostic> {
+    if args.len() != 1 {
+        return Err(span_diag(
+            span,
+            "PgConnection.open は conninfo 文字列 1 引数です",
+        ));
+    }
+    if infer_expr(ctx, &args[0], where_at)? != ValType::String {
+        return Err(span_diag(
+            span,
+            "PgConnection.open の引数は string です",
+        ));
+    }
+    Ok(ValType::PgConnectionInstance)
+}
+
+fn infer_pg_connection_instance_method(
     ctx: &MethodTypes<'_>,
     method: &str,
     args: &[Expr],
@@ -1072,43 +1115,34 @@ fn infer_pg_builtin(
     where_at: &str,
 ) -> Result<ValType, Diagnostic> {
     match method {
-        "connect" => {
+        "scalar" => {
             if args.len() != 1 {
-                return Err(span_diag(span, "Pg.connect は conninfo 文字列 1 引数です"));
+                return Err(span_diag(
+                    span,
+                    "PgConnection.scalar は SQL 文字列 1 引数です",
+                ));
             }
             if infer_expr(ctx, &args[0], where_at)? != ValType::String {
-                return Err(span_diag(span, "Pg.connect の引数は string です"));
-            }
-            Ok(ValType::Native)
-        }
-        "close" => {
-            if args.len() != 1 {
-                return Err(span_diag(span, "Pg.close は接続（native）1 引数です"));
-            }
-            if infer_expr(ctx, &args[0], where_at)? != ValType::Native {
-                return Err(span_diag(span, "Pg.close の引数は native（Pg.connect の戻り）です"));
+                return Err(span_diag(
+                    span,
+                    "PgConnection.scalar の引数は string です",
+                ));
             }
             Ok(ValType::Double)
         }
-        "scalar" => {
-            if args.len() != 2 {
+        "close" => {
+            if !args.is_empty() {
                 return Err(span_diag(
                     span,
-                    "Pg.scalar は接続（native）と SQL 文字列の 2 引数です",
+                    "PgConnection.close に引数は付けられません",
                 ));
-            }
-            if infer_expr(ctx, &args[0], where_at)? != ValType::Native {
-                return Err(span_diag(span, "Pg.scalar の第1引数は native です"));
-            }
-            if infer_expr(ctx, &args[1], where_at)? != ValType::String {
-                return Err(span_diag(span, "Pg.scalar の第2引数は string です"));
             }
             Ok(ValType::Double)
         }
         _ => Err(span_diag(
             span,
             format!(
-                "Pg.{method} は未対応です。組み込みは Pg.connect / Pg.scalar / Pg.close のみです（import 不要）"
+                "PgConnection ではメソッド {method} は使えません（scalar / close のみ）"
             ),
         )),
     }
