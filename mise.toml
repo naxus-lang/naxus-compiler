@@ -188,8 +188,24 @@ if ! test -x target/debug/naxus; then cargo build -q; fi
 target/debug/naxus compile examples/pg/main.nx
 """
 
+[tasks.pg-init]
+description = "examples/pg 用 users テーブル（127.0.0.1:5432 postgres DB）"
+run = """
+set -eu
+if ! command -v psql >/dev/null 2>&1; then
+  echo "pg-init: psql が見つかりません（libpq / PostgreSQL クライアントを入れてください）"
+  exit 1
+fi
+if ! pg_isready -q -h 127.0.0.1 -p 5432 2>/dev/null; then
+  echo "pg-init: Postgres が 127.0.0.1:5432 で応答しません（brew services start postgresql@19 等）"
+  exit 1
+fi
+psql -h 127.0.0.1 -p 5432 -U postgres -d postgres -v ON_ERROR_STOP=1 -f "$PWD/scripts/pg-init.sql"
+echo "pg-init: users テーブルを用意しました"
+"""
+
 [tasks.aot-pg]
-description = "PgConnection.open + SELECT 1（要 libpq と 127.0.0.1:5432 の Postgres）"
+description = "examples/pg — @Transactional + from/select/many（要 pg-init と 127.0.0.1:5432）"
 depends = ["nx-pg"]
 run = """
 set -eu
@@ -197,6 +213,7 @@ if ! command -v pg_isready >/dev/null 2>&1 || ! pg_isready -q -h 127.0.0.1 -p 54
   echo "aot-pg: skip（Postgres が 127.0.0.1:5432 で応答しません）"
   exit 0
 fi
+mise run pg-init
 BIN=out/examples/pg/main
 mkdir -p out/examples/pg
 PQ_PREFIX=""
@@ -212,18 +229,19 @@ if test -n "${PQ_PREFIX}" && test -d "${PQ_PREFIX}/lib"; then
   fi
 fi
 xcrun clang -Wno-override-module ${PQ_CFLAGS} "$PWD/out/examples/pg/main.ll" \
-  "$PWD/runtime/naxus_rt.c" "$PWD/runtime/naxus_pg.c" -o "$BIN" ${PQ_LIBS}
+  "$PWD/runtime/naxus_rt.c" "$PWD/runtime/naxus_pg.c" "$PWD/runtime/naxus_json.c" \
+  "$PWD/runtime/naxus_list.c" "$PWD/runtime/naxus_map.c" -o "$BIN" ${PQ_LIBS}
 set +e
 "$BIN"
 code=$?
 set -e
 echo "aot-pg exit code (shell, low 8 bits): ${code}"
 if test "${code}" -eq 255; then
-  echo "aot-pg: 接続/SQL 失敗（戻り -1.0）。conninfo の user= や pg_hba を確認（OS ユーザー名は既定で使われる）"
+  echo "aot-pg: 接続/SQL/JSON 失敗（戻り -1.0）。conninfo・pg-init・pg_hba を確認"
   exit 1
 fi
-test "${code}" -eq 1
-echo "aot-pg: SELECT 1 => App.run 戻り 1.0（shell exit ${code}）"
+test "${code}" -eq 0
+echo "aot-pg: pg.from(users).select([id,name]).many() + @Transactional 成功（shell exit ${code}）"
 """
 
 [tasks.nx-kv]

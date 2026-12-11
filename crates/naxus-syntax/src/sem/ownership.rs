@@ -14,13 +14,15 @@ pub struct OwnershipCtx<'a> {
     pub locals: &'a HashSet<String>,
     pub local_types: &'a HashMap<String, ValType>,
     pub param_types: &'a HashMap<String, ValType>,
+    pub projection_structs: &'a mut std::collections::HashMap<String, crate::ast::StructDecl>,
 }
 
 impl OwnershipCtx<'_> {
-    pub(crate) fn types_ctx(&self) -> MethodTypes<'_> {
+    pub(crate) fn types_ctx(&mut self) -> MethodTypes<'_> {
         MethodTypes {
             class: self.class,
             di: self.di,
+            extra_structs: self.projection_structs,
             params: self.param_types.clone(),
             locals: self.local_types.clone(),
         }
@@ -36,6 +38,9 @@ pub fn is_copy_type(ty: &ValType) -> bool {
             | ValType::String
             | ValType::Native
             | ValType::PgConnectionInstance
+            | ValType::TableHandle { .. }
+            | ValType::ColumnRef { .. }
+            | ValType::PgQuery { .. }
             | ValType::Nullable(_)
     )
 }
@@ -102,13 +107,17 @@ pub fn expr_uses_locals(expr: &Expr, out: &mut HashSet<String>) {
                 expr_uses_locals(e, out);
             }
         }
+        Expr::ArrayLit { elements } => {
+            for e in elements {
+                expr_uses_locals(e, out);
+            }
+        }
         Expr::Number(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Null | Expr::String(_) | Expr::This => {
         }
     }
 }
 
 pub fn check_expr_uses_locals(
-    _ctx: &OwnershipCtx<'_>,
     expr: &Expr,
     where_at: &str,
     moved_locals: &HashSet<String>,
@@ -130,7 +139,7 @@ pub fn check_expr_uses_locals(
 
 /// `return` 式の所有権規則。非コピー型ローカルのムーブを `moved_locals` に記録する。
 pub fn check_return_ownership(
-    ctx: &OwnershipCtx<'_>,
+    ctx: &mut OwnershipCtx<'_>,
     expr: &Expr,
     where_at: &str,
     moved_locals: &mut HashSet<String>,
@@ -145,8 +154,7 @@ pub fn check_return_ownership(
             ));
         }
     }
-    let types_ctx = ctx.types_ctx();
-    let ty = infer_expr(&types_ctx, expr, where_at)?;
+    let ty = infer_expr(&mut ctx.types_ctx(), expr, where_at)?;
     if is_copy_type(&ty) {
         return Ok(());
     }
@@ -176,7 +184,7 @@ enum NonCopyReturn {
 }
 
 fn classify_non_copy_return(
-    ctx: &OwnershipCtx<'_>,
+    ctx: &mut OwnershipCtx<'_>,
     expr: &Expr,
     where_at: &str,
 ) -> Result<NonCopyReturn, Diagnostic> {
@@ -207,8 +215,7 @@ fn classify_non_copy_return(
             }
             if let Expr::Variable { name, .. } = object.as_ref() {
                 if ctx.params.contains(name) {
-                    let types_ctx = ctx.types_ctx();
-                    let field_ty = infer_expr(&types_ctx, expr, where_at)?;
+                    let field_ty = infer_expr(&mut ctx.types_ctx(), expr, where_at)?;
                     if is_non_copy_type(&field_ty) {
                         return Ok(NonCopyReturn::Forbidden(format!(
                             "引数 `{name}.{field}` 由来の非コピー型を return できません"
@@ -219,8 +226,7 @@ fn classify_non_copy_return(
                     )));
                 }
                 if ctx.locals.contains(name) && !ctx.params.contains(name) {
-                    let types_ctx = ctx.types_ctx();
-                    let field_ty = infer_expr(&types_ctx, expr, where_at)?;
+                    let field_ty = infer_expr(&mut ctx.types_ctx(), expr, where_at)?;
                     if is_non_copy_type(&field_ty) {
                         return Ok(NonCopyReturn::Forbidden(format!(
                             "struct ローカル `{name}` の非コピーフィールド `.{field}` は return できません（`{name}` 全体を return してください）"

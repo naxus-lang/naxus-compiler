@@ -5,11 +5,12 @@ use std::collections::{HashMap, HashSet};
 use super::{
     DecoratorApplication, DecoratorArtifacts, DecoratorDefinition,
 };
-use crate::ast::ClassDecl;
+use crate::ast::{ClassDecl, StructDecl};
 
 pub type AccumulateFn = fn(
     &[DecoratorApplication],
     &HashMap<String, ClassDecl>,
+    &HashMap<String, StructDecl>,
     &HashMap<String, DecoratorDefinition>,
     &mut DecoratorArtifacts,
 ) -> Result<(), String>;
@@ -22,6 +23,7 @@ struct HandlerEntry {
 fn builtin_handlers() -> &'static [HandlerEntry] {
     const HTTP_NAMES: &[&str] = &["Get", "Post", "Controller", "HttpCompose"];
     const TX_NAMES: &[&str] = &["Transactional"];
+    const TABLE_NAMES: &[&str] = &["Table"];
     &[
         HandlerEntry {
             names: HTTP_NAMES,
@@ -30,6 +32,10 @@ fn builtin_handlers() -> &'static [HandlerEntry] {
         HandlerEntry {
             names: TX_NAMES,
             accumulate: super::transactional::accumulate_transactional,
+        },
+        HandlerEntry {
+            names: TABLE_NAMES,
+            accumulate: super::table::accumulate_table,
         },
     ]
 }
@@ -47,11 +53,12 @@ pub fn registered_handler_names() -> HashSet<&'static str> {
 pub fn run_registered_handlers(
     applications: &[DecoratorApplication],
     classes: &HashMap<String, ClassDecl>,
+    structs: &HashMap<String, StructDecl>,
     definitions: &HashMap<String, DecoratorDefinition>,
     artifacts: &mut DecoratorArtifacts,
 ) -> Result<(), String> {
     for entry in builtin_handlers() {
-        (entry.accumulate)(applications, classes, definitions, artifacts)?;
+        (entry.accumulate)(applications, classes, structs, definitions, artifacts)?;
     }
     Ok(())
 }

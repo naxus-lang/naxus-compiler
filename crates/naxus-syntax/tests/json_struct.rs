@@ -9,6 +9,7 @@ use naxus_syntax::{
 
 fn user_decl() -> StructDecl {
     StructDecl {
+        decorators: vec![],
         name: "User".to_string(),
         fields: vec![
             StructField {
@@ -45,6 +46,7 @@ fn json_nested_struct_field() {
     #[allow(clippy::too_many_lines)]
     fn profile_decl() -> naxus_syntax::ast::StructDecl {
         naxus_syntax::ast::StructDecl {
+            decorators: vec![],
             name: "Profile".to_string(),
             fields: vec![StructField {
                 name: "city".to_string(),
@@ -55,6 +57,7 @@ fn json_nested_struct_field() {
         }
     }
     let user = naxus_syntax::ast::StructDecl {
+        decorators: vec![],
         name: "User".to_string(),
         fields: vec![
             StructField {

@@ -2,6 +2,7 @@
 
 pub mod http;
 mod registry;
+pub mod table;
 pub mod transactional;
 
 use std::collections::{HashMap, HashSet};
@@ -32,6 +33,7 @@ pub enum DecoratorSite {
         class_name: String,
         method_name: String,
     },
+    Struct { struct_name: String },
 }
 
 #[derive(Debug, Clone)]
@@ -46,14 +48,16 @@ pub struct DecoratorArtifacts {
     pub http_routes: HashMap<String, Vec<HttpRoute>>,
     /// `@Transactional` 付き (class, method)。
     pub transactional_methods: HashSet<(String, String)>,
+    pub table_catalog: Vec<table::TableCatalogEntry>,
 }
 
 pub fn process_decorators(
     classes: &HashMap<String, ClassDecl>,
+    structs: &HashMap<String, crate::ast::StructDecl>,
 ) -> Result<(DecoratorArtifacts, Vec<Diagnostic>), String> {
     let definitions = collect_definitions(classes)?;
     let mut warnings = Vec::new();
-    let applications = collect_applications(classes, &definitions, &mut warnings)?;
+    let applications = collect_applications(classes, structs, &definitions, &mut warnings)?;
 
     let registered = registry::registered_handler_names();
     for app in &applications {
@@ -66,7 +70,13 @@ pub fn process_decorators(
     }
 
     let mut artifacts = DecoratorArtifacts::default();
-    registry::run_registered_handlers(&applications, classes, &definitions, &mut artifacts)?;
+    registry::run_registered_handlers(
+        &applications,
+        classes,
+        structs,
+        &definitions,
+        &mut artifacts,
+    )?;
 
     Ok((artifacts, warnings))
 }
@@ -147,6 +157,7 @@ fn validate_meta_decorator_class(class: &ClassDecl) -> Result<(), String> {
 
 fn collect_applications(
     classes: &HashMap<String, ClassDecl>,
+    structs: &HashMap<String, crate::ast::StructDecl>,
     definitions: &HashMap<String, DecoratorDefinition>,
     _warnings: &mut Vec<Diagnostic>,
 ) -> Result<Vec<DecoratorApplication>, String> {
@@ -193,6 +204,25 @@ fn collect_applications(
                     args: dec.args.clone(),
                 });
             }
+        }
+    }
+    for st in structs.values() {
+        for dec in &st.decorators {
+            if is_meta_decorator(dec) {
+                return Err(format!(
+                    "struct {}: `@decorator()` は class にだけ付けられます",
+                    st.name
+                ));
+            }
+            let def = resolve_application(dec, definitions)?;
+            validate_application_args(dec, def)?;
+            out.push(DecoratorApplication {
+                site: DecoratorSite::Struct {
+                    struct_name: st.name.clone(),
+                },
+                decorator_name: dec.name.clone(),
+                args: dec.args.clone(),
+            });
         }
     }
     Ok(out)

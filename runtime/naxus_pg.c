@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <libpq-fe.h>
@@ -206,6 +207,131 @@ double naxus_pg_ds_select(void *owner, const NaxusString *sql) {
         return -1.0;
     }
     return naxus_pg_scalar(conn, sql);
+}
+
+static int json_append_quoted(char **buf, size_t *len, size_t *cap, const char *s) {
+    if (s == NULL) {
+        s = "";
+    }
+    for (const char *p = s; *p; p++) {
+        char esc[8];
+        const char *chunk = NULL;
+        size_t chunk_len = 1;
+        if (*p == '"' || *p == '\\') {
+            snprintf(esc, sizeof(esc), "\\%c", *p);
+            chunk = esc;
+            chunk_len = 2;
+        } else {
+            chunk = p;
+        }
+        if (*len + chunk_len + 1 > *cap) {
+            size_t nc = *cap == 0 ? 256 : *cap * 2;
+            char *nb = (char *)realloc(*buf, nc);
+            if (nb == NULL) {
+                return 0;
+            }
+            *buf = nb;
+            *cap = nc;
+        }
+        memcpy(*buf + *len, chunk, chunk_len);
+        *len += chunk_len;
+        (*buf)[*len] = '\0';
+    }
+    return 1;
+}
+
+static int pq_value_is_int(const char *v) {
+    if (v == NULL || *v == '\0') {
+        return 0;
+    }
+    char *end = NULL;
+    strtol(v, &end, 10);
+    return end != v && *end == '\0';
+}
+
+char *naxus_pg_ds_query_json(void *owner, const NaxusString *sql) {
+    NaxusPgDsState *st = ds_find(owner);
+    PGconn *conn = ds_pgconn(st);
+    if (st == NULL || !st->ds_open || conn == NULL || sql == NULL || sql->data == NULL) {
+        return NULL;
+    }
+    PGresult *res = PQexec(conn, sql->data);
+    if (res == NULL) {
+        return NULL;
+    }
+    if (PQresultStatus(res) != PGRES_TUPLES_OK) {
+        PQclear(res);
+        return NULL;
+    }
+    char *buf = NULL;
+    size_t len = 0;
+    size_t cap = 0;
+    if (!json_append_quoted(&buf, &len, &cap, "[")) {
+        PQclear(res);
+        free(buf);
+        return NULL;
+    }
+    int nrows = PQntuples(res);
+    int ncols = PQnfields(res);
+    for (int r = 0; r < nrows; r++) {
+        if (r > 0) {
+            if (!json_append_quoted(&buf, &len, &cap, ",")) {
+                PQclear(res);
+                free(buf);
+                return NULL;
+            }
+        }
+        if (!json_append_quoted(&buf, &len, &cap, "{")) {
+            PQclear(res);
+            free(buf);
+            return NULL;
+        }
+        for (int c = 0; c < ncols; c++) {
+            if (c > 0) {
+                if (!json_append_quoted(&buf, &len, &cap, ",")) {
+                    PQclear(res);
+                    free(buf);
+                    return NULL;
+                }
+            }
+            const char *fname = PQfname(res, c);
+            const char *val = PQgetvalue(res, r, c);
+            if (!json_append_quoted(&buf, &len, &cap, "\"") ||
+                !json_append_quoted(&buf, &len, &cap, fname) ||
+                !json_append_quoted(&buf, &len, &cap, "\":")) {
+                PQclear(res);
+                free(buf);
+                return NULL;
+            }
+            if (pq_value_is_int(val)) {
+                if (!json_append_quoted(&buf, &len, &cap, val)) {
+                    PQclear(res);
+                    free(buf);
+                    return NULL;
+                }
+            } else {
+                if (!json_append_quoted(&buf, &len, &cap, "\"") ||
+                    !json_append_quoted(&buf, &len, &cap, val) ||
+                    !json_append_quoted(&buf, &len, &cap, "\"")) {
+                    PQclear(res);
+                    free(buf);
+                    return NULL;
+                }
+            }
+        }
+        if (!json_append_quoted(&buf, &len, &cap, "}")) {
+            PQclear(res);
+            free(buf);
+            return NULL;
+        }
+    }
+    if (!json_append_quoted(&buf, &len, &cap, "]")) {
+        PQclear(res);
+        free(buf);
+        return NULL;
+    }
+    PQclear(res);
+    return buf;
 }
 
 double naxus_pg_ds_begin_request_txn(void *owner) {

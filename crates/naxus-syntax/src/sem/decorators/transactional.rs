@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::ast::ClassDecl;
+use crate::ast::{ClassDecl, StructDecl};
 use crate::sem::decorators::{
     DecoratorApplication, DecoratorArtifacts, DecoratorDefinition, DecoratorSite,
 };
@@ -17,6 +17,7 @@ pub fn validate_transactional_args(args_len: usize) -> Result<(), String> {
 pub fn accumulate_transactional(
     applications: &[DecoratorApplication],
     classes: &HashMap<String, ClassDecl>,
+    _structs: &HashMap<String, StructDecl>,
     _definitions: &HashMap<String, DecoratorDefinition>,
     artifacts: &mut DecoratorArtifacts,
 ) -> Result<(), String> {
@@ -44,6 +45,7 @@ pub fn accumulate_transactional(
                         .insert((class_name.clone(), m.name.clone()));
                 }
             }
+            DecoratorSite::Struct { .. } => {}
         }
     }
     Ok(())

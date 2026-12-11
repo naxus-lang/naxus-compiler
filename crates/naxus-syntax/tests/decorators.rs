@@ -46,7 +46,7 @@ class App {
     );
 
     let program = load_program(&tmp.main_path()).expect("load");
-    let di = resolve(&program).expect("resolve");
+    let mut di = resolve(&program).expect("resolve");
     assert!(
         di.warnings.iter().any(|w| {
             w.severity == DiagnosticSeverity::Warning
@@ -56,7 +56,7 @@ class App {
         "expected unregistered handler warning, got: {:?}",
         di.warnings
     );
-    check(&di).expect("check should pass");
+    check(&mut di).expect("check should pass");
 }
 
 #[test]

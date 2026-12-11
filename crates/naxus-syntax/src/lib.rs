@@ -29,6 +29,7 @@ pub use sem::json::{
     parse_json_object, CoercedField, JsonAtom, JsonCoerceError, JsonFieldError,
 };
 pub use sem::layout;
+pub use sem::db::{build_select_sql, plan_pg_many_call, projection_struct_name, PgManyPlan};
 pub use sem::types::{
     entry_run_return_type, extern_param_types, extern_return_type, infer_method_return,
     method_param_types, method_return_type, struct_field_decl_type, nullable_inner, ValType,

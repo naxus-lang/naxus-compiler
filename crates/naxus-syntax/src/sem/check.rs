@@ -6,7 +6,7 @@ use crate::ast::{Block, ClassDecl, Expr, MethodDecl, Stmt};
 use crate::di::ResolvedDi;
 use crate::diagnostic::Diagnostic;
 use crate::sem::builtin::{LIST_BUILTIN, MAP_BUILTIN, PG_CONNECTION_BUILTIN};
-use crate::sem::ownership::{check_expr_uses_locals, check_return_ownership, OwnershipCtx};
+use crate::sem::ownership::{check_expr_uses_locals, check_return_ownership};
 use crate::sem::types::{
     entry_run_return_type, infer_expr, infer_method_return, is_primitive_type,
     list_element_type_name, map_value_type_name, method_param_types, struct_field_val_type,
@@ -15,28 +15,42 @@ use crate::sem::types::{
 
 const ALLOWED_BINOPS: &[&str] = &["+", "-", "*", "/", "<", ">", "<=", ">=", "==", "!="];
 
-pub fn check(di: &ResolvedDi) -> Result<(), Diagnostic> {
-    for class in di.classes.values() {
-        if class.name == MAP_BUILTIN
-            || class.name == LIST_BUILTIN
-            || class.name == PG_CONNECTION_BUILTIN
-        {
-            continue;
-        }
-        for method in &class.methods {
+pub fn check(di: &mut ResolvedDi) -> Result<(), Diagnostic> {
+    let class_names: Vec<String> = di
+        .classes
+        .keys()
+        .filter(|name| {
+            **name != MAP_BUILTIN
+                && **name != LIST_BUILTIN
+                && **name != PG_CONNECTION_BUILTIN
+        })
+        .cloned()
+        .collect();
+    for class_name in class_names {
+        let class = di
+            .classes
+            .get(&class_name)
+            .expect("class name from keys")
+            .clone();
+        for method in class.methods.iter() {
             let where_at = format!("class {}.{}()", class.name, method.name);
             let param_types = method_param_types(di, method)?;
-            let mut ctx = MethodCheck {
-                class,
-                di,
-                params: method_param_set(method),
-                param_types,
-                locals: HashSet::new(),
-                local_types: HashMap::new(),
-                moved_locals: HashSet::new(),
-            };
-            check_block(&mut ctx, &method.body, &where_at)?;
-            infer_method_return(di, class, method)?;
+            let mut projection_structs = HashMap::new();
+            {
+                let mut ctx = MethodCheck {
+                    class: &class,
+                    di,
+                    params: method_param_set(method),
+                    param_types,
+                    locals: HashSet::new(),
+                    local_types: HashMap::new(),
+                    moved_locals: HashSet::new(),
+                    projection_structs: &mut projection_structs,
+                };
+                check_block(&mut ctx, &method.body, &where_at)?;
+            }
+            di.structs.extend(projection_structs);
+            infer_method_return(di, &class, method)?;
         }
     }
     entry_run_return_type(di)?;
@@ -45,25 +59,13 @@ pub fn check(di: &ResolvedDi) -> Result<(), Diagnostic> {
 
 struct MethodCheck<'a> {
     class: &'a ClassDecl,
-    di: &'a ResolvedDi,
+    di: &'a mut ResolvedDi,
     params: HashSet<String>,
     param_types: HashMap<String, ValType>,
     locals: HashSet<String>,
     local_types: HashMap<String, ValType>,
     moved_locals: HashSet<String>,
-}
-
-impl<'a> MethodCheck<'a> {
-    fn ownership_ctx(&self) -> OwnershipCtx<'_> {
-        OwnershipCtx {
-            class: self.class,
-            di: self.di,
-            params: &self.params,
-            locals: &self.locals,
-            local_types: &self.local_types,
-            param_types: &self.param_types,
-        }
-    }
+    projection_structs: &'a mut HashMap<String, crate::ast::StructDecl>,
 }
 
 fn method_param_set(method: &MethodDecl) -> HashSet<String> {
@@ -92,10 +94,11 @@ fn check_block(ctx: &mut MethodCheck<'_>, block: &Block, where_at: &str) -> Resu
 }
 
 impl MethodCheck<'_> {
-    fn types_ctx(&self) -> MethodTypes<'_> {
+    fn types_ctx(&mut self) -> MethodTypes<'_> {
         MethodTypes {
             class: self.class,
             di: self.di,
+            extra_structs: self.projection_structs,
             params: self.param_types.clone(),
             locals: self.local_types.clone(),
         }
@@ -112,16 +115,11 @@ fn check_stmt(ctx: &mut MethodCheck<'_>, stmt: &Stmt, where_at: &str) -> Result<
                 return Err(err(where_at, format!("変数 {name} はすでに宣言されています")));
             }
             if let Some(init) = init {
-                check_expr_uses_locals(
-                    &ctx.ownership_ctx(),
-                    init,
-                    where_at,
-                    &ctx.moved_locals,
-                )?;
+                check_expr_uses_locals(init, where_at, &ctx.moved_locals)?;
                 check_expr(ctx, init, where_at)?;
             }
             let ty = if let Some(init) = init {
-                infer_expr(&ctx.types_ctx(), init, where_at)?
+                infer_expr(&mut ctx.types_ctx(), init, where_at)?
             } else {
                 ValType::Double
             };
@@ -130,32 +128,23 @@ fn check_stmt(ctx: &mut MethodCheck<'_>, stmt: &Stmt, where_at: &str) -> Result<
             ctx.moved_locals.remove(name);
         }
         Stmt::Return(expr) => {
-            check_expr_uses_locals(
-                &ctx.ownership_ctx(),
-                expr,
-                where_at,
-                &ctx.moved_locals,
-            )?;
+            check_expr_uses_locals(expr, where_at, &ctx.moved_locals)?;
             {
-                let oc = OwnershipCtx {
+                let mut oc = crate::sem::ownership::OwnershipCtx {
                     class: ctx.class,
                     di: ctx.di,
                     params: &ctx.params,
                     locals: &ctx.locals,
                     local_types: &ctx.local_types,
                     param_types: &ctx.param_types,
+                    projection_structs: ctx.projection_structs,
                 };
-                check_return_ownership(&oc, expr, where_at, &mut ctx.moved_locals)?;
+                check_return_ownership(&mut oc, expr, where_at, &mut ctx.moved_locals)?;
             }
             check_expr(ctx, expr, where_at)?;
         }
         Stmt::Expr(expr) => {
-            check_expr_uses_locals(
-                &ctx.ownership_ctx(),
-                expr,
-                where_at,
-                &ctx.moved_locals,
-            )?;
+            check_expr_uses_locals(expr, where_at, &ctx.moved_locals)?;
             check_expr(ctx, expr, where_at)?;
         }
         Stmt::If {
@@ -163,7 +152,7 @@ fn check_stmt(ctx: &mut MethodCheck<'_>, stmt: &Stmt, where_at: &str) -> Result<
             then_branch,
             else_branch,
         } => {
-            infer_expr(&ctx.types_ctx(), cond, where_at)?;
+            infer_expr(&mut ctx.types_ctx(), cond, where_at)?;
             check_block(ctx, then_branch, where_at)?;
             if let Some(eb) = else_branch {
                 check_block(ctx, eb, where_at)?;
@@ -179,11 +168,11 @@ fn check_stmt(ctx: &mut MethodCheck<'_>, stmt: &Stmt, where_at: &str) -> Result<
                 check_stmt(ctx, init, where_at)?;
             }
             if let Some(c) = cond {
-                infer_expr(&ctx.types_ctx(), c, where_at)?;
+                infer_expr(&mut ctx.types_ctx(), c, where_at)?;
             }
             check_block(ctx, body, where_at)?;
             if let Some(s) = step {
-                infer_expr(&ctx.types_ctx(), s, where_at)?;
+                infer_expr(&mut ctx.types_ctx(), s, where_at)?;
             }
         }
         Stmt::Block(b) => check_block(ctx, b, where_at)?,
@@ -212,7 +201,7 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
                 || name == "Json"
                 || name == PG_CONNECTION_BUILTIN
             {
-                infer_expr(&ctx.types_ctx(), expr, where_at)?;
+                infer_expr(&mut ctx.types_ctx(), expr, where_at)?;
                 return Ok(());
             }
             if matches!(
@@ -222,9 +211,13 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
                 ctx.local_types.get(name).or_else(|| ctx.param_types.get(name)),
                 Some(ValType::PgConnectionInstance)
             ) {
-                infer_expr(&ctx.types_ctx(), expr, where_at)?;
+                infer_expr(&mut ctx.types_ctx(), expr, where_at)?;
                 return Ok(());
             }
+        }
+        if matches!(receiver.as_ref(), Expr::MethodCall { .. }) {
+            infer_expr(&mut ctx.types_ctx(), expr, where_at)?;
+            return Ok(());
         }
         if let Expr::Field { object, field } = receiver.as_ref() {
             if let Expr::Variable { name, .. } = object.as_ref() {
@@ -237,7 +230,7 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
                         if list_element_type_name(&fty).is_some()
                             || map_value_type_name(&fty).is_some()
                         {
-                            infer_expr(&ctx.types_ctx(), expr, where_at)?;
+                            infer_expr(&mut ctx.types_ctx(), expr, where_at)?;
                             return Ok(());
                         }
                     }
@@ -308,7 +301,7 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
                 format!("代入先の変数がありません（先に let {name} = … で宣言してください）"),
             ));
         }
-        let vt = infer_expr(&ctx.types_ctx(), value, where_at)?;
+        let vt = infer_expr(&mut ctx.types_ctx(), value, where_at)?;
         if ctx.local_types.get(name) != Some(&vt) {
             return Err(err(
                 where_at,
@@ -334,7 +327,7 @@ fn check_expr(ctx: &mut MethodCheck<'_>, expr: &Expr, where_at: &str) -> Result<
             ));
         }
     }
-    infer_expr(&ctx.types_ctx(), expr, where_at)?;
+    infer_expr(&mut ctx.types_ctx(), expr, where_at)?;
     Ok(())
 }
 

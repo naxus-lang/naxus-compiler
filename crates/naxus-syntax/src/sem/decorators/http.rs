@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    Block, ClassDecl, Decorator, Expr, MethodDecl, MethodParam, Stmt,
+    Block, ClassDecl, Decorator, Expr, MethodDecl, MethodParam, Stmt, StructDecl,
 };
 use crate::sem::decorators::{
     string_from_arg, validate_const_arg, DecoratorApplication, DecoratorArtifacts,
@@ -47,6 +47,7 @@ pub fn validate_controller_args(dec: &Decorator) -> Result<(), String> {
 pub fn accumulate_http(
     applications: &[DecoratorApplication],
     classes: &HashMap<String, ClassDecl>,
+    _structs: &HashMap<String, StructDecl>,
     definitions: &HashMap<String, DecoratorDefinition>,
     artifacts: &mut DecoratorArtifacts,
 ) -> Result<(), String> {

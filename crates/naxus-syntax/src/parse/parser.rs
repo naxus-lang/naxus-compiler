@@ -3,9 +3,8 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    Block, ClassDecl, CtorParam, Expr, FileDecl, FunctionAst, ImportDecl, MethodDecl, MethodParam,
-    SourceFile,
-    SourceSpan, StructDecl, StructField, Stmt,
+    Block, ClassDecl, CtorParam, Decorator, Expr, FileDecl, FunctionAst, ImportDecl, MethodDecl,
+    MethodParam, SourceFile, SourceSpan, StructDecl, StructField, Stmt,
 };
 use crate::lexer::{Lexer, SpannedToken, Token};
 
@@ -48,10 +47,19 @@ impl Parser {
         while self.check(&Token::Import) {
             imports.push(self.parse_import()?);
         }
-        let decl = if self.check(&Token::Class) || self.check(&Token::At) {
-            FileDecl::Class(self.parse_class_decl()?)
-        } else if self.check(&Token::Struct) {
+        let decl = if self.check(&Token::Struct) {
             FileDecl::Struct(self.parse_struct_decl()?)
+        } else if self.check(&Token::At) {
+            let decorators = self.parse_decorators()?;
+            if self.check(&Token::Struct) {
+                FileDecl::Struct(self.parse_struct_decl_prefixed(decorators)?)
+            } else if self.check(&Token::Class) {
+                FileDecl::Class(self.parse_class_decl_prefixed(decorators)?)
+            } else {
+                return Err(self.err_here("デコレータの直後は struct または class が必要です"));
+            }
+        } else if self.check(&Token::Class) {
+            FileDecl::Class(self.parse_class_decl()?)
         } else if self.check(&Token::Extern) {
             FileDecl::Extern(self.parse_extern_block()?)
         } else {
@@ -64,6 +72,14 @@ impl Parser {
     }
 
     fn parse_struct_decl(&mut self) -> Result<StructDecl, ParseError> {
+        let decorators = self.parse_decorators()?;
+        self.parse_struct_decl_prefixed(decorators)
+    }
+
+    fn parse_struct_decl_prefixed(
+        &mut self,
+        decorators: Vec<Decorator>,
+    ) -> Result<StructDecl, ParseError> {
         self.expect(&Token::Struct, "struct")?;
         let name = self.expect_ident("struct 名")?;
         let mut fields = Vec::new();
@@ -106,7 +122,11 @@ impl Parser {
         if fields.is_empty() {
             return Err(self.err_here("struct には 1 個以上のフィールドが必要です"));
         }
-        Ok(StructDecl { name, fields })
+        Ok(StructDecl {
+            decorators,
+            name,
+            fields,
+        })
     }
 
     fn parse_import(&mut self) -> Result<ImportDecl, ParseError> {
@@ -127,6 +147,13 @@ impl Parser {
 
     fn parse_class_decl(&mut self) -> Result<ClassDecl, ParseError> {
         let decorators = self.parse_decorators()?;
+        self.parse_class_decl_prefixed(decorators)
+    }
+
+    fn parse_class_decl_prefixed(
+        &mut self,
+        decorators: Vec<Decorator>,
+    ) -> Result<ClassDecl, ParseError> {
         self.expect(&Token::Class, "class")?;
         let name = self.expect_ident("クラス名")?;
         let mut ctor_params = Vec::new();
@@ -205,7 +232,7 @@ impl Parser {
 
     fn parse_method(&mut self) -> Result<MethodDecl, ParseError> {
         let decorators = self.parse_decorators()?;
-        let name = self.expect_ident("メソッド名")?;
+        let (name, _) = self.expect_member_name_spanned("メソッド名")?;
         self.expect(&Token::LParen, "(")?;
         let params = self.parse_param_list()?;
         self.expect(&Token::RParen, ")")?;
@@ -447,7 +474,7 @@ impl Parser {
                 break;
             }
             self.advance();
-            let (field, span) = self.expect_ident_spanned("フィールド名")?;
+            let (field, span) = self.expect_member_name_spanned("フィールド名")?;
             let type_args = if self.check_op("<") {
                 self.parse_type_args_after_lt()?
             } else {
@@ -619,6 +646,21 @@ impl Parser {
                 self.expect(&Token::RBrace, "}")?;
                 Ok(Expr::AnonStructLit { fields })
             }
+            Token::LBracket => {
+                self.advance();
+                let mut elements = Vec::new();
+                if !self.check(&Token::RBracket) {
+                    loop {
+                        elements.push(self.parse_expr()?);
+                        if !self.check(&Token::Comma) {
+                            break;
+                        }
+                        self.advance();
+                    }
+                }
+                self.expect(&Token::RBracket, "]")?;
+                Ok(Expr::ArrayLit { elements })
+            }
             _ => Err(self.err_here("式を書いてください")),
         }
     }
@@ -739,6 +781,24 @@ impl Parser {
 
     fn expect_ident(&mut self, what: &'static str) -> Result<String, ParseError> {
         self.expect_ident_spanned(what).map(|(name, _)| name)
+    }
+
+    /// `import { x } from '…'` の `from` と衝突するメソッド名（例: `pg.from(...)`）を許可。
+    fn expect_member_name_spanned(
+        &mut self,
+        what: &'static str,
+    ) -> Result<(String, SourceSpan), ParseError> {
+        if let Token::Ident(name) = self.peek_token() {
+            let span = SourceSpan::from(self.tokens[self.pos].span);
+            self.advance();
+            return Ok((name, span));
+        }
+        if self.check(&Token::From) {
+            let span = SourceSpan::from(self.tokens[self.pos].span);
+            self.advance();
+            return Ok(("from".to_string(), span));
+        }
+        Err(self.err_here(what))
     }
 
     fn expect_ident_spanned(&mut self, what: &'static str) -> Result<(String, SourceSpan), ParseError> {

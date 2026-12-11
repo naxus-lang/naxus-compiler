@@ -41,6 +41,15 @@ pub enum ValType {
     PgConnectionInstance,
     /// `field?: T`（`T` はプリミティブ）。値が無い状態を `null` で表す。
     Nullable(Box<ValType>),
+    /// `@Table` 合成ハンドル（例: `users`）。
+    TableHandle { sql_table: String },
+    /// `users.id`
+    ColumnRef { sql_table: String, column: String },
+    /// `pg.from(…).select(…)` ビルダー（コンパイル時のみ）。
+    PgQuery {
+        sql_table: String,
+        columns: Vec<String>,
+    },
 }
 
 fn resolve_named_type(di: &ResolvedDi, type_name: &str) -> Result<ValType, Diagnostic> {
@@ -204,10 +213,11 @@ pub fn method_return_type(
         .ok_or_else(|| {
             Diagnostic::new(format!("class {class_name} にメソッド {method} がありません"))
         })?;
-    infer_method_return(di, class, m)
+    let mut scratch = HashMap::new();
+    infer_method_return_core(di, class, m, &mut scratch, false)
 }
 
-pub fn entry_run_return_type(di: &ResolvedDi) -> Result<ValType, Diagnostic> {
+pub fn entry_run_return_type(di: &mut ResolvedDi) -> Result<ValType, Diagnostic> {
     let ty = method_return_type(di, &di.entry_class, &di.entry_method)?;
     if !matches!(ty, ValType::Double | ValType::String) {
         return Err(Diagnostic::new(
@@ -218,14 +228,28 @@ pub fn entry_run_return_type(di: &ResolvedDi) -> Result<ValType, Diagnostic> {
 }
 
 pub fn infer_method_return(
+    di: &mut ResolvedDi,
+    class: &ClassDecl,
+    method: &MethodDecl,
+) -> Result<ValType, Diagnostic> {
+    let mut extra_structs = HashMap::new();
+    let ty = infer_method_return_core(di, class, method, &mut extra_structs, true)?;
+    di.structs.extend(extra_structs);
+    Ok(ty)
+}
+
+fn infer_method_return_core(
     di: &ResolvedDi,
     class: &ClassDecl,
     method: &MethodDecl,
+    extra_structs: &mut HashMap<String, StructDecl>,
+    enforce_http_return_rules: bool,
 ) -> Result<ValType, Diagnostic> {
     let where_at = format!("class {}.{}()", class.name, method.name);
     let mut ctx = MethodTypes {
         class,
         di,
+        extra_structs,
         params: method_param_set(di, method)?,
         locals: HashMap::new(),
     };
@@ -248,15 +272,17 @@ pub fn infer_method_return(
             "{where_at}: return がないか、return の型を決定できません"
         ))
     })?;
-    if matches!(&ty, ValType::Struct(name) if name != HTTP_RESPONSE_STRUCT) {
-        return Err(Diagnostic::new(format!(
-            "{where_at}: メソッドの戻りに struct は使えません（MVP: `HttpResponse` のみ `handle()` で可）"
-        )));
-    }
-    if matches!(ty, ValType::MapInstance { .. } | ValType::ListInstance { .. }) {
-        return Err(Diagnostic::new(format!(
-            "{where_at}: メソッドの戻りに Map / List は使えません（非コピー型は return 時に所有権が移動します）"
-        )));
+    if enforce_http_return_rules {
+        if matches!(&ty, ValType::Struct(name) if name != HTTP_RESPONSE_STRUCT) {
+            return Err(Diagnostic::new(format!(
+                "{where_at}: メソッドの戻りに struct は使えません（MVP: `HttpResponse` のみ `handle()` で可）"
+            )));
+        }
+        if matches!(ty, ValType::MapInstance { .. } | ValType::ListInstance { .. }) {
+            return Err(Diagnostic::new(format!(
+                "{where_at}: メソッドの戻りに Map / List は使えません（非コピー型は return 時に所有権が移動します）"
+            )));
+        }
     }
     Ok(ty)
 }
@@ -264,6 +290,8 @@ pub fn infer_method_return(
 pub(crate) struct MethodTypes<'a> {
     pub(crate) class: &'a ClassDecl,
     pub(crate) di: &'a ResolvedDi,
+    /// `select` 投影用合成 struct（check 終了時に `di.structs` へマージ）。
+    pub(crate) extra_structs: &'a mut HashMap<String, StructDecl>,
     pub(crate) params: HashMap<String, ValType>,
     pub(crate) locals: HashMap<String, ValType>,
 }
@@ -387,7 +415,7 @@ fn return_types_from_block(
 }
 
 pub(crate) fn infer_expr(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     expr: &Expr,
     where_at: &str,
 ) -> Result<ValType, Diagnostic> {
@@ -407,6 +435,12 @@ pub(crate) fn infer_expr(
             }
             if let Some(ty) = ctx.locals.get(name) {
                 return Ok(ty.clone());
+            }
+            if let Some(ty) = crate::sem::db::query::resolve_table_handle_type(
+                &ctx.di.decorator_artifacts.table_catalog,
+                name,
+            ) {
+                return Ok(ty);
             }
             if name == MAP_BUILTIN {
                 return Err(span_diag(
@@ -491,6 +525,19 @@ pub(crate) fn infer_expr(
                 ));
             }
             let ot = infer_expr(ctx, object, where_at)?;
+            if let ValType::TableHandle { sql_table } = ot {
+                if let Some(ty) = crate::sem::db::query::resolve_column_ref_on_table(
+                    &ctx.di.decorator_artifacts.table_catalog,
+                    &sql_table,
+                    field,
+                ) {
+                    return Ok(ty);
+                }
+                return Err(err(
+                    where_at,
+                    format!("テーブル `{sql_table}` に列 `{field}` がありません"),
+                ));
+            }
             let ValType::Struct(struct_name) = ot else {
                 return Err(err(where_at, "フィールドアクセスは struct 変数に対してのみできます（MVP）"));
             };
@@ -519,6 +566,10 @@ pub(crate) fn infer_expr(
                 infer_new_struct(ctx, type_name, type_args, entries, struct_fields, span, where_at)
             }
         }
+        Expr::ArrayLit { .. } => Err(err(
+            where_at,
+            "配列リテラルは式単体では使えません（select([users.id, …]) の引数など）",
+        )),
         Expr::MethodCall {
             receiver,
             method,
@@ -526,6 +577,11 @@ pub(crate) fn infer_expr(
             args,
             span,
         } => {
+            if let Some(ty) = crate::sem::db::query::try_infer_pg_query_method(
+                ctx, receiver, method, args, where_at,
+            )? {
+                return Ok(ty);
+            }
             if let Expr::Variable { name, .. } = receiver.as_ref() {
                 if name == KV_BUILTIN {
                     return infer_kv_builtin(ctx, method, args, span, where_at);
@@ -590,10 +646,12 @@ pub(crate) fn infer_expr(
                     return Ok(ValType::Double);
                 }
                 if let Some(ValType::MapInstance { value_type, .. }) = ctx.locals.get(name) {
-                    return infer_map_instance_method(ctx, method, args, span, where_at, value_type);
+                    let value_type = value_type.clone();
+                    return infer_map_instance_method(ctx, method, args, span, where_at, &value_type);
                 }
                 if let Some(ValType::ListInstance { element_type }) = ctx.locals.get(name) {
-                    return infer_list_instance_method(ctx, method, args, span, where_at, element_type);
+                    let element_type = element_type.clone();
+                    return infer_list_instance_method(ctx, method, args, span, where_at, &element_type);
                 }
                 if ctx.locals.get(name) == Some(&ValType::PgConnectionInstance)
                     || ctx.params.get(name) == Some(&ValType::PgConnectionInstance)
@@ -714,7 +772,7 @@ pub(crate) fn infer_expr(
 }
 
 fn check_struct_literal(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     type_name: &str,
     fields: &[(String, Expr)],
     where_at: &str,
@@ -773,7 +831,7 @@ fn check_struct_literal(
 }
 
 fn infer_new_struct(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     type_name: &str,
     type_args: &[String],
     entries: &[(Expr, Expr)],
@@ -804,7 +862,7 @@ fn infer_new_struct(
 }
 
 fn infer_new_map(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     _type_name: &str,
     type_args: &[String],
     entries: &[(Expr, Expr)],
@@ -852,7 +910,7 @@ fn infer_new_map(
 }
 
 fn infer_map_value_expr(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     value_type: &str,
     expr: &Expr,
     where_at: &str,
@@ -915,7 +973,7 @@ pub(crate) fn map_value_type_name(ty: &ValType) -> Option<String> {
 }
 
 fn infer_list_instance_method(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     method: &str,
     args: &[Expr],
     span: &Option<crate::ast::SourceSpan>,
@@ -976,7 +1034,7 @@ fn infer_list_instance_method(
 }
 
 fn infer_map_instance_method(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     method: &str,
     args: &[Expr],
     span: &Option<crate::ast::SourceSpan>,
@@ -1052,7 +1110,7 @@ fn infer_map_instance_method(
 }
 
 fn infer_json_decode(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     type_args: &[String],
     args: &[Expr],
     span: &Option<crate::ast::SourceSpan>,
@@ -1087,7 +1145,7 @@ fn infer_json_decode(
 }
 
 fn infer_pg_connection_open(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     args: &[Expr],
     span: &Option<crate::ast::SourceSpan>,
     where_at: &str,
@@ -1108,7 +1166,7 @@ fn infer_pg_connection_open(
 }
 
 fn infer_pg_connection_instance_method(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     method: &str,
     args: &[Expr],
     span: &Option<crate::ast::SourceSpan>,
@@ -1149,7 +1207,7 @@ fn infer_pg_connection_instance_method(
 }
 
 fn infer_kv_builtin(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     method: &str,
     args: &[Expr],
     span: &Option<crate::ast::SourceSpan>,
@@ -1199,7 +1257,7 @@ fn infer_kv_builtin(
 }
 
 fn infer_http_builtin(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     method: &str,
     args: &[Expr],
     span: &Option<crate::ast::SourceSpan>,
@@ -1244,7 +1302,7 @@ fn infer_http_builtin(
 }
 
 pub(crate) fn check_http_serve(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     args: &[Expr],
     span: &Option<crate::ast::SourceSpan>,
     where_at: &str,
@@ -1349,7 +1407,7 @@ pub(crate) fn check_http_serve(
 }
 
 fn http_handler_class(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     expr: &Expr,
     span: &Option<crate::ast::SourceSpan>,
     where_at: &str,
@@ -1374,7 +1432,7 @@ fn http_handler_class(
 }
 
 fn infer_extern_call(
-    ctx: &MethodTypes<'_>,
+    ctx: &mut MethodTypes<'_>,
     callee: &str,
     args: &[Expr],
     where_at: &str,

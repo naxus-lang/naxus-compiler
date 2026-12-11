@@ -1,11 +1,13 @@
 import { Pg } from 'stdlib/db/pg';
 import { Transactional } from 'stdlib/db/transactional';
+import { users } from './users-row.nx';
 
 class PgService {
   constructor(private pg: Pg) {}
 
   @Transactional()
   probe() {
-    return this.pg.select("SELECT 1");
+    let a = this.pg.from(users).select([users.id, users.name]).many();
+    return 0.0;
   }
 }

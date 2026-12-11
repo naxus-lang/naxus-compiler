@@ -12,4 +12,12 @@ class Pg {
   select(sql: string) {
     return naxus_pg_ds_select(this, sql);
   }
+
+  from(table: string) {
+    return naxus_pg_ds_select(this, "");
+  }
+
+  many() {
+    return naxus_pg_ds_select(this, "");
+  }
 }

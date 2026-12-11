@@ -25,7 +25,7 @@ fn compile_to_ll(input: &Path, output: &Path, storage: DiStorage) -> Result<(), 
         err
     })?;
 
-    let di = resolve(&program).map_err(|e| {
+    let mut di = resolve(&program).map_err(|e| {
         eprintln!("!> {e}");
         e
     })?;
@@ -35,7 +35,7 @@ fn compile_to_ll(input: &Path, output: &Path, storage: DiStorage) -> Result<(), 
         }
     }
 
-    check(&di).map_err(|d| {
+    check(&mut di).map_err(|d| {
         eprintln!("!> {d}");
         d.to_string()
     })?;

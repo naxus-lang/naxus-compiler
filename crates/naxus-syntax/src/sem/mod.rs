@@ -1,5 +1,6 @@
 pub mod builtin;
 pub mod check;
+pub mod db;
 pub mod di;
 pub mod decorators;
 pub mod json;

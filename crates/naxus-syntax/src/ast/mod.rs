@@ -49,6 +49,7 @@ pub enum TopLevel {
 
 #[derive(Debug, Clone)]
 pub struct StructDecl {
+    pub decorators: Vec<Decorator>,
     pub name: String,
     pub fields: Vec<StructField>,
 }
@@ -197,5 +198,9 @@ pub enum Expr {
     /// 型注釈省略の struct リテラル（`{ x: 1.0, y: 2.0 }`）。
     AnonStructLit {
         fields: Vec<(String, Expr)>,
+    },
+    /// `[ a, b, … ]`（DB `select([…])` など）。
+    ArrayLit {
+        elements: Vec<Expr>,
     },
 }

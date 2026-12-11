@@ -442,6 +442,23 @@ const NaxusJsonValue *naxus_json_value_as_array(const NaxusJsonValue *v) {
     return NULL;
 }
 
+long long naxus_json_array_len(const NaxusJsonValue *arr) {
+    if (arr == NULL || arr->kind != NX_JSON_ARRAY) {
+        return 0;
+    }
+    return (long long)arr->as.arr.len;
+}
+
+const NaxusJsonValue *naxus_json_array_at(const NaxusJsonValue *arr, long long index) {
+    if (arr == NULL || arr->kind != NX_JSON_ARRAY || index < 0) {
+        return NULL;
+    }
+    if ((size_t)index >= arr->as.arr.len) {
+        return NULL;
+    }
+    return arr->as.arr.values[(size_t)index];
+}
+
 /* 0 = ok, -1 = 型不正 */
 int naxus_json_fill_list_string(const NaxusJsonValue *arr, void *list) {
     if (arr == NULL || arr->kind != NX_JSON_ARRAY || list == NULL) {

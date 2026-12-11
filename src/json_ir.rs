@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use naxus_syntax::ast::{Expr, Stmt, StructDecl, StructField, TopLevel};
 use naxus_syntax::di::ResolvedDi;
+use naxus_syntax::plan_pg_many_call;
 use naxus_syntax::Program;
 
 pub fn collect_json_decode_structs(program: &Program) -> HashSet<String> {
@@ -99,12 +100,175 @@ fn walk_expr(e: &Expr, out: &mut HashSet<String>) {
                 walk_expr(v, out);
             }
         }
+        Expr::ArrayLit { elements } => {
+            for e in elements {
+                walk_expr(e, out);
+            }
+        }
         _ => {}
     }
 }
 
+pub fn collect_pg_query_row_structs(program: &Program, di: &ResolvedDi) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let catalog = &di.decorator_artifacts.table_catalog;
+    if catalog.is_empty() {
+        return out;
+    }
+    for item in &program.items {
+        let TopLevel::Class(c) = item else { continue };
+        for m in &c.methods {
+            walk_pg_many_stmts(&m.body.stmts, di, &mut out);
+        }
+    }
+    out
+}
+
+fn walk_pg_many_stmts(stmts: &[Stmt], di: &ResolvedDi, out: &mut HashSet<String>) {
+    let catalog = &di.decorator_artifacts.table_catalog;
+    for s in stmts {
+        match s {
+            Stmt::Let { init: None, .. } => {}
+            Stmt::Let { init: Some(e), .. } => walk_pg_many_expr(e, di, out),
+            Stmt::Return(e) => walk_pg_many_expr(e, di, out),
+            Stmt::Expr(e) => walk_pg_many_expr(e, di, out),
+            Stmt::If {
+                then_branch,
+                else_branch,
+                cond,
+                ..
+            } => {
+                walk_pg_many_expr(cond, di, out);
+                walk_pg_many_stmts(&then_branch.stmts, di, out);
+                if let Some(b) = else_branch {
+                    walk_pg_many_stmts(&b.stmts, di, out);
+                }
+            }
+            Stmt::For { init, cond, step, body, .. } => {
+                if let Some(init) = init {
+                    walk_pg_many_stmts(std::slice::from_ref(init.as_ref()), di, out);
+                }
+                if let Some(c) = cond {
+                    walk_pg_many_expr(c, di, out);
+                }
+                if let Some(st) = step {
+                    walk_pg_many_expr(st, di, out);
+                }
+                walk_pg_many_stmts(&body.stmts, di, out);
+            }
+            Stmt::Block(b) => walk_pg_many_stmts(&b.stmts, di, out),
+        }
+    }
+}
+
+fn walk_pg_many_expr(e: &Expr, di: &ResolvedDi, out: &mut HashSet<String>) {
+    let catalog = &di.decorator_artifacts.table_catalog;
+    if let Expr::MethodCall {
+        receiver,
+        method,
+        args,
+        ..
+    } = e
+    {
+        if method == "many" {
+            if let Ok(Some(plan)) = plan_pg_many_call(catalog, receiver, args) {
+                out.insert(plan.row_struct);
+            }
+        }
+    }
+    walk_expr(e, out);
+}
+
 pub fn decode_symbol_name(struct_name: &str) -> String {
     format!("naxus_json_decode_{struct_name}")
+}
+
+pub fn decode_object_symbol_name(struct_name: &str) -> String {
+    format!("naxus_json_decode_obj_{struct_name}")
+}
+
+pub fn pg_list_fill_symbol_name(struct_name: &str) -> String {
+    format!("naxus_pg_list_fill_{struct_name}")
+}
+
+pub fn emit_pg_list_fill_functions(
+    out: &mut String,
+    di: &ResolvedDi,
+    structs: &HashSet<String>,
+) -> Result<(), String> {
+    for name in structs {
+        if !di.structs.contains_key(name) {
+            continue;
+        }
+        emit_pg_list_fill_one(out, name)?;
+        out.push('\n');
+    }
+    Ok(())
+}
+
+fn emit_pg_list_fill_one(out: &mut String, struct_name: &str) -> Result<(), String> {
+    let sym = pg_list_fill_symbol_name(struct_name);
+    let dec = decode_object_symbol_name(struct_name);
+    out.push_str(&format!(
+        "define ptr @{sym}(ptr %arr) {{\nentry:\n"
+    ));
+    out.push_str("  %bad = icmp eq ptr %arr, null\n");
+    out.push_str("  br i1 %bad, label %fail, label %init\n\ninit:\n");
+    out.push_str("  %list = call ptr @naxus_list_ptr_new()\n");
+    out.push_str("  %len = call i64 @naxus_json_array_len(ptr %arr)\n");
+    out.push_str("  br label %loop\n\nloop:\n");
+    out.push_str("  %i = phi i64 [ 0, %init ], [ %next, %push ]\n");
+    out.push_str("  %cmp = icmp slt i64 %i, %len\n");
+    out.push_str("  br i1 %cmp, label %body, label %done\n\nbody:\n");
+    out.push_str(&format!(
+        "  %elem = call ptr @naxus_json_array_at(ptr %arr, i64 %i)\n"
+    ));
+    out.push_str(&format!(
+        "  %row = alloca %{struct_name}, align 8\n"
+    ));
+    out.push_str(&format!(
+        "  %err = call i8 @{dec}(ptr %elem, ptr %row)\n"
+    ));
+    out.push_str("  %de = icmp ne i8 %err, 0\n");
+    out.push_str("  br i1 %de, label %fail, label %push\n\npush:\n");
+    out.push_str("  call void @naxus_list_ptr_push(ptr %list, ptr %row)\n");
+    out.push_str("  %next = add i64 %i, 1\n");
+    out.push_str("  br label %loop\n\ndone:\n");
+    out.push_str("  ret ptr %list\n\nfail:\n");
+    out.push_str("  ret ptr null\n}\n");
+    Ok(())
+}
+
+pub fn emit_json_decode_object_functions(
+    out: &mut String,
+    di: &ResolvedDi,
+    structs: &HashSet<String>,
+) -> Result<(), String> {
+    for name in structs {
+        emit_decode_object_one(out, di, name)?;
+        out.push('\n');
+    }
+    Ok(())
+}
+
+fn emit_decode_object_one(out: &mut String, di: &ResolvedDi, struct_name: &str) -> Result<(), String> {
+    let decl = di
+        .structs
+        .get(struct_name)
+        .ok_or_else(|| format!("Json.decode: struct がありません: {struct_name}"))?;
+    let sym = decode_object_symbol_name(struct_name);
+    out.push_str(&format!(
+        "define i8 @{sym}(ptr %obj, ptr %out) {{\nentry:\n"
+    ));
+    out.push_str(&format!(
+        "  %unk = call i32 @naxus_json_object_unknown_key(ptr %obj, ptr @naxus.json.keys.{struct_name}, i64 {})\n",
+        decl.fields.len()
+    ));
+    out.push_str("  %has_unk = icmp ne i32 %unk, 0\n");
+    out.push_str("  br i1 %has_unk, label %fail, label %fill\n\nfill:\n");
+    emit_fill_object(out, di, struct_name, decl, "%obj", "%out", "fail")?;
+    out.push_str("  ret i8 0\n\nfail:\n  ret i8 1\n}\n");
+    Ok(())
 }
 
 pub fn emit_json_decode_functions(
@@ -672,6 +836,7 @@ mod tests {
 
     fn collections_row() -> StructDecl {
         StructDecl {
+            decorators: vec![],
             name: "Row".to_string(),
             fields: vec![
                 StructField {

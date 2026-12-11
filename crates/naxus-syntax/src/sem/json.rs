@@ -566,6 +566,7 @@ mod tests {
 
     fn row_decl() -> StructDecl {
         StructDecl {
+            decorators: vec![],
             name: "Row".to_string(),
             fields: vec![
                 StructField {

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::ast::{ClassDecl, FileDecl, FunctionAst, Program, StructDecl, TopLevel};
+use crate::sem::decorators::table::table_handles_exported_from_struct;
 use crate::naming::{class_to_kebab_stem, kebab_stem_to_class};
 use crate::parser::parse_source_file;
 use crate::sem::builtin::{LIST_BUILTIN, MAP_BUILTIN};
@@ -189,11 +190,23 @@ fn load_file(
             } else {
                 let expected = expected_type_from_path(&resolved)?;
                 if name != &expected {
-                    return Err(format!(
-                        "{}: import {{ {name} }} はファイル名に対応する {expected} と一致させてください（例: import {{ {expected} }} from './{}.nx';）",
-                        path.display(),
-                        class_to_kebab_stem(&expected)
-                    ));
+                    let mut allowed_handles = Vec::new();
+                    for (st_name, st_path) in struct_files.iter() {
+                        if st_path == &resolved {
+                            if let Some(st) = structs.get(st_name) {
+                                if let Some(h) = table_handles_exported_from_struct(st) {
+                                    allowed_handles.push(h);
+                                }
+                            }
+                        }
+                    }
+                    if !allowed_handles.iter().any(|h| h == name) {
+                        return Err(format!(
+                            "{}: import {{ {name} }} は {expected} または @Table のテーブルハンドル {:?} にしてください",
+                            path.display(),
+                            allowed_handles
+                        ));
+                    }
                 }
             }
         }

@@ -104,3 +104,30 @@ long long naxus_list_int_get(void *list, long long index) {
     }
     return l->items[(size_t)index];
 }
+
+typedef struct NaxusListPtr {
+    void **items;
+    size_t len;
+    size_t cap;
+} NaxusListPtr;
+
+void *naxus_list_ptr_new(void) {
+    return calloc(1, sizeof(NaxusListPtr));
+}
+
+void naxus_list_ptr_push(void *list, void *ptr) {
+    NaxusListPtr *l = (NaxusListPtr *)list;
+    if (l == NULL) {
+        return;
+    }
+    if (l->len + 1 > l->cap) {
+        size_t nc = l->cap == 0 ? 8 : l->cap * 2;
+        void **ni = (void **)realloc(l->items, nc * sizeof(void *));
+        if (ni == NULL) {
+            return;
+        }
+        l->items = ni;
+        l->cap = nc;
+    }
+    l->items[l->len++] = ptr;
+}
