@@ -1,7 +1,7 @@
 // Private display list. Foundation values only, in top-left logical points.
 // A retained list owns text, never a live element, control or event target.
 #pragma once
-#import "naxus_ui_layout.h"
+#import "naxus_ui_events.h"
 
 typedef enum { NXFill, NXBorder, NXText } NXPaintOp;
 @interface NXPaint : NSObject
@@ -48,23 +48,33 @@ static NXPaint *command(NXPaintOp op, NXLayout layout, unsigned rgb) {
   return p;
 }
 
-typedef BOOL (^NXPressed)(NXElement *);
+typedef NXButtonState *(^NXButtonStatus)(NXElement *);
 static void paintChildren(NXElement *parent, NSMutableArray<NXPaint *> *list,
-                          int stage, NXPressed pressed) {
+                          int stage, NXButtonStatus status) {
   for (NXElement *node in parent.children) {
     NXLayout layout = node.layout;
     if (layout.visible.width && layout.visible.height && paintsElement(node, stage)) {
       NSDictionary *style = node.style;
       BOOL button = node.kind == 5;
+      NXButtonState *state = button ? status(node) : nil;
       NSNumber *bg = style[@"background-color"];
       if (button || bg) {
         unsigned fill = bg ? bg.unsignedIntValue : 0xffffff;
-        if (button && pressed(node))
+        if (state.pressed)
           fill = ((fill & 0xfcfcfc) >> 2) * 3;
         [list addObject:command(NXFill, layout, fill)];
       }
       if (button)
-        [list addObject:command(NXBorder, layout, 0x9e9ea3)];
+        [list addObject:command(NXBorder, layout, state.focused ? 0x0066db :
+            state.hovered ? 0x363640 : 0x9e9ea3)];
+      if (state.focused && layout.frame.width > 4 && layout.frame.height > 4) {
+        NXLayout inner = layout;
+        inner.frame.x++;
+        inner.frame.y++;
+        inner.frame.width -= 2;
+        inner.frame.height -= 2;
+        [list addObject:command(NXBorder, inner, 0x0066db)];
+      }
       NSNumber *fg = style[@"color"];
       NXPaint *label = command(NXText, layout, fg ? fg.unsignedIntValue : 0x19191c);
       label.text = node.text;
@@ -76,13 +86,13 @@ static void paintChildren(NXElement *parent, NSMutableArray<NXPaint *> *list,
     }
     // A label's child can remain visible even when the label is clipped.
     if (node.children.count)
-      paintChildren(node, list, stage, pressed);
+      paintChildren(node, list, stage, status);
   }
 }
 
-static NSArray<NXPaint *> *displayList(NXElement *root, int stage, NXPressed pressed) {
+static NSArray<NXPaint *> *displayList(NXElement *root, int stage, NXButtonStatus status) {
   NSMutableArray *list = [NSMutableArray new];
   [list addObject:command(NXFill, root.layout, 0xf5f5f7)];
-  paintChildren(root, list, stage, pressed);
+  paintChildren(root, list, stage, status);
   return list;
 }

@@ -8,6 +8,7 @@
 @property(strong) NSView *viewport;
 @property(copy) void (^invalidatePaint)(void);
 @property BOOL customPaint;
+@property(strong) NXButtonState *buttonState;
 @end
 @implementation NXPart
 @end
@@ -41,28 +42,10 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
 - (NSRect)accessibilityFrame { return accessibleRect(self, self.part); }
 @end
 
-@interface NXButtonCell : NSButtonCell
-@end
-@implementation NXButtonCell
-- (void)highlight:(BOOL)flag withFrame:(NSRect)rect inView:(NSView *)view {
-  [super highlight:flag withFrame:rect inView:view];
-  NXPart *p = [(id)view part];
-  if (p.invalidatePaint)
-    p.invalidatePaint();
-}
-@end
-
 @interface NXButton : NSButton
 @property(weak) NXPart *part;
 @end
 @implementation NXButton
-+ (Class)cellClass { return NXButtonCell.class; }
-- (BOOL)wantsUpdateLayer { return self.part.customPaint ? NO : super.wantsUpdateLayer; }
-- (BOOL)isOpaque { return self.part.customPaint ? NO : super.isOpaque; }
-- (void)drawRect:(NSRect)rect {
-  if (!self.part.customPaint)
-    [super drawRect:rect];
-}
 - (NSRect)accessibilityFrame { return accessibleRect(self, self.part); }
 @end
 
@@ -302,6 +285,7 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
 - (void)send:(int)event part:(NXPart *)part value:(id)value;
 @end
 
+#import "naxus_desktop_button.h"
 #import "naxus_desktop_style.h"
 
 #import "naxus_desktop_paint.h"
@@ -311,8 +295,19 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
   if (!self.canvas || self.closing || self.placing || !self.layoutKeys || !self.root)
     return;
   NSView *content = self.window.contentView;
-  NSArray *list = displayList(self.root, self.canvas.stage, ^BOOL(NXElement *node) {
-    return ((NXPart *)node).control.cell.isHighlighted;
+  // A scroll or resize can move the clip under a stationary pointer.
+  if (self.canvas.stage == 3) {
+    for (NSControl *control in self.focusOrder) {
+      if (![control isKindOfClass:NXActionView.class])
+        continue;
+      NXActionView *view = (id)control;
+      NXButtonState *state = view.part.buttonState;
+      if (state.hovered || state.captured)
+        state.hovered = [view containsWindowPoint:view.pointerLocation];
+    }
+  }
+  NSArray *list = displayList(self.root, self.canvas.stage, ^NXButtonState *(NXElement *node) {
+    return ((NXPart *)node).buttonState;
   });
   if (NSIsEmptyRect(content.bounds)) {
     self.canvas.graphics.layer.hidden = YES;
@@ -323,13 +318,34 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
     // Never leave an old surface over live controls on a device failure.
     [self.canvas.graphics stop];
     self.canvas = nil;
+    NSMutableArray *order = self.focusOrder.mutableCopy;
     for (NXPart *p in self.parts.allValues) {
       if (!p.customPaint)
         continue;
       p.customPaint = NO;
+      if (p.buttonState) {
+        NXActionView *old = (id)p.control;
+        NXButton *button = old.sizing;
+        BOOL focused = old == self.window.firstResponder;
+        NSUInteger index = [order indexOfObjectIdenticalTo:old];
+        if (index != NSNotFound)
+          order[index] = button;
+        p.buttonState = nil;
+        old.screen = nil;
+        old.part = nil;
+        old.nextKeyView = nil;
+        button.frame = old.frame;
+        button.target = self;
+        button.action = @selector(changed:);
+        p.control = button;
+        [old.superview replaceSubview:old with:button];
+        if (focused)
+          [self.window makeFirstResponder:button];
+      }
       p.control.layer.mask = nil;
       p.control.needsDisplay = YES;
     }
+    [self updateFocusOrder:order];
   }
 }
 - (void)place {
@@ -346,6 +362,14 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
   } @finally {
     self.placing = NO;
   }
+  [self repaint];
+}
+- (void)windowDidResignKey:(NSNotification *)note {
+  (void)note;
+  if (self.canvas.stage != 3)
+    return;
+  for (NXPart *p in self.parts.allValues)
+    [p.buttonState pointer:NXCancel inside:NO];
   [self repaint];
 }
 - (void)windowDidResize:(NSNotification *)note {
@@ -388,6 +412,12 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
     return;
   NSControl *control = p.control;
   p.invalidatePaint = nil;
+  if (p.buttonState) {
+    NXActionView *view = (id)control;
+    view.screen = nil;
+    view.part = nil;
+    p.buttonState = nil;
+  }
   control.target = nil;
   control.action = NULL;
   control.nextKeyView = nil;
@@ -460,8 +490,19 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
     return input;
   }
   if (p.kind == 5) {
-    NXButton *button = [NXButton buttonWithTitle:@"" target:self action:@selector(changed:)];
+    NXButton *button = [NXButton buttonWithTitle:@"" target:nil action:NULL];
     button.part = p;
+    if (self.canvas && paintsElement(p, self.canvas.stage)) {
+      NXActionView *view = [NXActionView new];
+      view.part = p;
+      view.screen = self;
+      view.sizing = button;
+      view.focusRingType = NSFocusRingTypeNone;
+      p.buttonState = [NXButtonState new];
+      return view;
+    }
+    button.target = self;
+    button.action = @selector(changed:);
     return button;
   }
   NXLabel *label = [NXLabel wrappingLabelWithString:@""];
@@ -481,8 +522,8 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
     NSMutableArray *keys = [NSMutableArray new], *focus = [NSMutableArray new];
     [self presentChildren:self.root keys:keys focus:focus];
     self.layoutKeys = keys;
-    [self place];
     [self updateFocusOrder:focus];
+    [self place];
   } @finally {
     self.draft = nil;
   }
@@ -499,7 +540,7 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
     [keys addObject:p.key];
     BOOL created = !self.parts[p.key];
     self.parts[p.key] = p;
-    if (created && self.canvas && (p.kind == 7 || p.kind == 5)) {
+    if (created && self.canvas && p.kind == 7) {
       __weak NXScreen *weak = self;
       p.invalidatePaint = ^{ [weak repaint]; };
     }
@@ -529,7 +570,7 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
       [focus addObject:c];
     BOOL styleChanged = created;
     if (p.kind == 5) {
-      NSButton *button = (NSButton *)c;
+      NSButton *button = buttonMetrics(p);
       if (![button.title isEqual:p.text]) {
         button.title = p.text;
         styleChanged = YES;

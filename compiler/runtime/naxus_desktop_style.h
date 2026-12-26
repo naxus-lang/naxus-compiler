@@ -6,6 +6,10 @@ static NSColor *rgbColor(NSNumber *number) {
                               blue:(rgb & 255) / 255.0 alpha:1];
 }
 
+static NSButton *buttonMetrics(NXPart *part) {
+  return part.buttonState ? ((NXActionView *)part.control).sizing : (NSButton *)part.control;
+}
+
 static void applyStyle(NXPart *part) {
   NSDictionary *style = part.style;
   NSControl *control = part.control;
@@ -17,7 +21,9 @@ static void applyStyle(NXPart *part) {
     control.font = [NSFont systemFontOfSize:size];
   }
   if (part.kind == 5) {
-    NSButton *button = (id)control;
+    NSButton *button = buttonMetrics(part);
+    if (part.buttonState && (style[@"font-size"] || style[@"font-family"]))
+      button.font = control.font;
     if (style[@"background-color"]) {
       button.bordered = NO;
       button.wantsLayer = YES;
