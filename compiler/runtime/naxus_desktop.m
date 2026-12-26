@@ -285,6 +285,7 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
 - (void)send:(int)event part:(NXPart *)part value:(id)value;
 @end
 
+#import "naxus_desktop_input.h"
 #import "naxus_desktop_button.h"
 #import "naxus_desktop_style.h"
 
@@ -296,7 +297,7 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
     return;
   NSView *content = self.window.contentView;
   // A scroll or resize can move the clip under a stationary pointer.
-  if (self.canvas.stage == 3) {
+  if (self.canvas.stage >= 3) {
     for (NSControl *control in self.focusOrder) {
       if (![control isKindOfClass:NXActionView.class])
         continue;
@@ -366,7 +367,7 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
 }
 - (void)windowDidResignKey:(NSNotification *)note {
   (void)note;
-  if (self.canvas.stage != 3)
+  if (self.canvas.stage < 3)
     return;
   for (NXPart *p in self.parts.allValues)
     [p.buttonState pointer:NXCancel inside:NO];
@@ -477,16 +478,19 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
 }
 - (NSControl *)make:(NXPart *)p {
   if (p.kind == 4) {
-#ifdef NX_UI_COMPARISON_INPUT
-    NSControl<NXEditing> *input = [NX_UI_COMPARISON_INPUT new];
-    input.target = self;
-    input.action = @selector(changed:);
-#else
+    if (self.canvas.stage == 4) {
+      NXLineInput *field = [NXLineInput new];
+      if (field) {
+        field.part = p;
+        field.target = self;
+        field.action = @selector(changed:);
+        return field;
+      }
+    }
     NXInput *input = [NXInput new];
     input.part = p;
     input.delegate = self;
     [input registerForDraggedTypes:@[NSPasteboardTypeString]];
-#endif
     return input;
   }
   if (p.kind == 5) {
@@ -717,7 +721,7 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
   self.window.contentView.clipsToBounds = YES;
   // Private comparison switch. The standard controls remain the default.
   const char *stage = getenv("NX_UI_PAINT_STAGE");
-  if (stage && stage[0] >= '1' && stage[0] <= '3' && !stage[1]) {
+  if (stage && stage[0] >= '1' && stage[0] <= '4' && !stage[1]) {
     NXMacGraphics *graphics = [NXMacGraphics new];
     if (graphics) {
       self.canvas = [NXCanvas new];
@@ -733,6 +737,9 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
   [self send:NXMount part:nil value:nil];
   [self send:NXRender part:nil value:nil];
   [self.window makeKeyAndOrderFront:nil];
+  // AppKit does not automatically enter a custom field in a background window.
+  if ([self.window.initialFirstResponder isKindOfClass:NXLineInput.class])
+    [self.window makeFirstResponder:self.window.initialFirstResponder];
 }
 @end
 
