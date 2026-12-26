@@ -52,6 +52,8 @@ static void applyStyle(NXPart *part) {
   NXPart *panel = self.panel;
   if (panel)
     projectPanel(panel, NSMinY(clip.bounds));
+  if (panel.invalidatePaint)
+    panel.invalidatePaint();
 }
 @end
 

@@ -1,10 +1,13 @@
-// Private macOS adapter for the SDK's Phase 1 desktop code generator.
+// Private macOS adapter for the SDK's desktop code generator.
 #import "naxus_macos_loop.h"
-#import "naxus_ui_layout.h"
+#import "naxus_ui_renderer.h"
 
+@class NXCanvas;
 @interface NXPart : NXElement
 @property(strong) NSControl *control;
 @property(strong) NSView *viewport;
+@property(copy) void (^invalidatePaint)(void);
+@property BOOL customPaint;
 @end
 @implementation NXPart
 @end
@@ -29,13 +32,37 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
 @property(weak) NXPart *part;
 @end
 @implementation NXLabel
+- (BOOL)wantsUpdateLayer { return self.part.customPaint ? NO : super.wantsUpdateLayer; }
+- (BOOL)isOpaque { return self.part.customPaint ? NO : super.isOpaque; }
+- (void)drawRect:(NSRect)rect {
+  if (!self.part.customPaint)
+    [super drawRect:rect];
+}
 - (NSRect)accessibilityFrame { return accessibleRect(self, self.part); }
+@end
+
+@interface NXButtonCell : NSButtonCell
+@end
+@implementation NXButtonCell
+- (void)highlight:(BOOL)flag withFrame:(NSRect)rect inView:(NSView *)view {
+  [super highlight:flag withFrame:rect inView:view];
+  NXPart *p = [(id)view part];
+  if (p.invalidatePaint)
+    p.invalidatePaint();
+}
 @end
 
 @interface NXButton : NSButton
 @property(weak) NXPart *part;
 @end
 @implementation NXButton
++ (Class)cellClass { return NXButtonCell.class; }
+- (BOOL)wantsUpdateLayer { return self.part.customPaint ? NO : super.wantsUpdateLayer; }
+- (BOOL)isOpaque { return self.part.customPaint ? NO : super.isOpaque; }
+- (void)drawRect:(NSRect)rect {
+  if (!self.part.customPaint)
+    [super drawRect:rect];
+}
 - (NSRect)accessibilityFrame { return accessibleRect(self, self.part); }
 @end
 
@@ -259,6 +286,8 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
 @end
 
 @interface NXScreen : NXTree <NSWindowDelegate, NSTextFieldDelegate>
+@property(strong) NXCanvas *canvas;
+- (void)repaint;
 @property NXEntry entry;
 @property(strong) NSWindow *window;
 @property(strong) NSMutableDictionary *parts;
@@ -275,7 +304,34 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
 
 #import "naxus_desktop_style.h"
 
+#import "naxus_desktop_paint.h"
+
 @implementation NXScreen
+- (void)repaint {
+  if (!self.canvas || self.closing || self.placing || !self.layoutKeys || !self.root)
+    return;
+  NSView *content = self.window.contentView;
+  NSArray *list = displayList(self.root, self.canvas.stage, ^BOOL(NXElement *node) {
+    return ((NXPart *)node).control.cell.isHighlighted;
+  });
+  if (NSIsEmptyRect(content.bounds)) {
+    self.canvas.graphics.layer.hidden = YES;
+    return;
+  }
+  self.canvas.graphics.layer.hidden = NO;
+  if (![self.canvas present:list size:content.bounds.size scale:self.window.backingScaleFactor]) {
+    // Never leave an old surface over live controls on a device failure.
+    [self.canvas.graphics stop];
+    self.canvas = nil;
+    for (NXPart *p in self.parts.allValues) {
+      if (!p.customPaint)
+        continue;
+      p.customPaint = NO;
+      p.control.layer.mask = nil;
+      p.control.needsDisplay = YES;
+    }
+  }
+}
 - (void)place {
   if (self.closing || self.placing || !self.layoutKeys)
     return;
@@ -290,6 +346,7 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
   } @finally {
     self.placing = NO;
   }
+  [self repaint];
 }
 - (void)windowDidResize:(NSNotification *)note {
   (void)note;
@@ -330,6 +387,7 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
   if (!p)
     return;
   NSControl *control = p.control;
+  p.invalidatePaint = nil;
   control.target = nil;
   control.action = NULL;
   control.nextKeyView = nil;
@@ -441,6 +499,10 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
     [keys addObject:p.key];
     BOOL created = !self.parts[p.key];
     self.parts[p.key] = p;
+    if (created && self.canvas && (p.kind == 7 || p.kind == 5)) {
+      __weak NXScreen *weak = self;
+      p.invalidatePaint = ^{ [weak repaint]; };
+    }
     if (p.kind == 7) {
       if (created) {
         p.viewport = makeViewport(p);
@@ -452,6 +514,13 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
     }
     if (created) {
       p.control = [self make:p];
+      if (self.canvas && paintsElement(p, self.canvas.stage)) {
+        p.customPaint = YES;
+        p.control.wantsLayer = YES;
+        // Suppress native bezel/background sublayers as well as drawRect.
+        // The view remains a hit target and accessibility element.
+        p.control.layer.mask = [CALayer layer];
+      }
       p.control.autoresizingMask = NSViewNotSizable;
       [(container ?: content) addSubview:p.control];
     }
@@ -518,6 +587,8 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
   @try {
     self.entry(self, NXDestroy, nil);
   } @finally {
+    [self.canvas.graphics stop];
+    self.canvas = nil;
     [self clearTree];
     [self.subscriptions removeAllObjects];
     [self.outputs removeAllObjects];
@@ -603,6 +674,18 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
                     defer:NO];
   self.window.releasedWhenClosed = NO;
   self.window.contentView.clipsToBounds = YES;
+  // Private comparison switch. The standard controls remain the default.
+  const char *stage = getenv("NX_UI_PAINT_STAGE");
+  if (stage && stage[0] >= '1' && stage[0] <= '3' && !stage[1]) {
+    NXMacGraphics *graphics = [NXMacGraphics new];
+    if (graphics) {
+      self.canvas = [NXCanvas new];
+      self.canvas.stage = stage[0] - '0';
+      self.canvas.graphics = graphics;
+      self.window.contentView.wantsLayer = YES;
+      [self.window.contentView.layer insertSublayer:graphics.layer atIndex:0];
+    }
+  }
   self.window.autorecalculatesKeyViewLoop = NO;
   self.window.delegate = self;
   self.window.title = @"Naxus";
