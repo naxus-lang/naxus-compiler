@@ -1,12 +1,42 @@
 // Private macOS adapter for the SDK's Phase 1 desktop code generator.
 #import "naxus_macos_loop.h"
-#import "naxus_ui_tree.h"
+#import "naxus_ui_layout.h"
 
 @interface NXPart : NXElement
 @property(strong) NSControl *control;
 @property(strong) NSView *viewport;
 @end
 @implementation NXPart
+@end
+
+static NSRect contentRect(NXBox box, NSView *content) {
+  return NSMakeRect(box.x, NSHeight(content.bounds) - box.y - box.height,
+                    box.width, box.height);
+}
+
+// AppKit may expand a control's default accessibility frame beyond its
+// bounds. Project the visible area on demand so moving the window is safe.
+static NSRect accessibleRect(NSView *view, NXPart *part) {
+  NXBox box = part.layout.visible;
+  NSWindow *window = view.window;
+  if (!part || !window || !box.width || !box.height)
+    return NSZeroRect;
+  NSView *root = window.contentView;
+  return [window convertRectToScreen:[root convertRect:contentRect(box, root) toView:nil]];
+}
+
+@interface NXLabel : NSTextField
+@property(weak) NXPart *part;
+@end
+@implementation NXLabel
+- (NSRect)accessibilityFrame { return accessibleRect(self, self.part); }
+@end
+
+@interface NXButton : NSButton
+@property(weak) NXPart *part;
+@end
+@implementation NXButton
+- (NSRect)accessibilityFrame { return accessibleRect(self, self.part); }
 @end
 
 // AppKit can end a selection replacement with setMarkedText:@""
@@ -120,11 +150,13 @@
 @end
 
 @interface NXInput : NSTextField <NSDraggingDestination, NXEditing>
+@property(weak) NXPart *part;
 @property(strong) NXFieldEditor *inputEditor;
 @property(nonatomic) BOOL dropTarget;
 @end
 
 @implementation NXInput
+- (NSRect)accessibilityFrame { return accessibleRect(self, self.part); }
 - (BOOL)applyModel:(NSString *)text {
   NSTextView *editor = (id)self.currentEditor;
   if (editor.hasMarkedText)
@@ -233,7 +265,7 @@
 @property(strong) NSMutableArray *queue;
 @property(copy) NSArray *layoutKeys;
 @property(copy) NSArray<NSControl *> *focusOrder;
-@property BOOL closing, delivering, scheduled, failed;
+@property BOOL closing, delivering, scheduled, failed, placing;
 @property NSUInteger ticket;
 @property(copy) void (^closed)(NXScreen *);
 - (void)start;
@@ -244,15 +276,28 @@
 #import "naxus_desktop_style.h"
 
 @implementation NXScreen
+- (void)place {
+  if (self.closing || self.placing || !self.layoutKeys)
+    return;
+  self.placing = YES;
+  @try {
+    NSView *content = self.window.contentView;
+    NSSize size = content.bounds.size;
+    layoutTree(self, (NXLayoutSize){size.width, size.height}, ^NXLayoutSize(NXElement *node, double width) {
+      return measurePart((NXPart *)node, width);
+    });
+    applyLayout(self.root, content);
+  } @finally {
+    self.placing = NO;
+  }
+}
 - (void)windowDidResize:(NSNotification *)note {
   (void)note;
-  if (!self.layoutKeys || self.closing || self.draft)
-    return;
-  NSMutableArray *ordered = [NSMutableArray new];
-  for (id key in self.layoutKeys)
-    if (self.parts[key])
-      [ordered addObject:self.parts[key]];
-  layoutParts(ordered, self.window.contentView.bounds);
+  if (!self.draft)
+    [self place];
+}
+- (void)windowDidChangeBackingProperties:(NSNotification *)note {
+  [self windowDidResize:note];
 }
 // Use template order, including buttons. AppKit chooses the next valid
 // responder according to keyboard navigation settings and enabled state.
@@ -292,6 +337,11 @@
     [(id<NXEditing>)control disconnectInput];
   }
   [control removeFromSuperview];
+  if ([p.viewport isKindOfClass:NSScrollView.class]) {
+    NSScrollView *scroll = (id)p.viewport;
+    [NSNotificationCenter.defaultCenter removeObserver:scroll.documentView
+        name:NSViewBoundsDidChangeNotification object:scroll.contentView];
+  }
   [p.viewport removeFromSuperview];
   [self.parts removeObjectForKey:p.key];
 }
@@ -345,26 +395,22 @@
     input.action = @selector(changed:);
 #else
     NXInput *input = [NXInput new];
+    input.part = p;
     input.delegate = self;
     [input registerForDraggedTypes:@[NSPasteboardTypeString]];
 #endif
     return input;
   }
-  if (p.kind == 5)
-    return [NSButton buttonWithTitle:@""
-                              target:self
-                              action:@selector(changed:)];
-  NSTextField *label = [NSTextField labelWithString:@""];
+  if (p.kind == 5) {
+    NXButton *button = [NXButton buttonWithTitle:@"" target:self action:@selector(changed:)];
+    button.part = p;
+    return button;
+  }
+  NXLabel *label = [NXLabel wrappingLabelWithString:@""];
+  label.part = p;
   label.font = p.kind == 1 ? [NSFont boldSystemFontOfSize:22]
                            : [NSFont systemFontOfSize:15];
   return label;
-}
-- (void)collect:(NXElement *)parent into:(NSMutableArray *)ordered {
-  for (NXElement *child in parent.children) {
-    if (child.kind <= 7)
-      [ordered addObject:child];
-    [self collect:child into:ordered];
-  }
 }
 - (void)render {
   self.draft = [NSMutableArray new];
@@ -374,44 +420,51 @@
     NSString *error = [self commitTree];
     if (error)
       [NSException raise:NSInvalidArgumentException format:@"%@", error];
-    NSMutableArray<NXPart *> *ordered = [NSMutableArray new];
-    [self collect:self.root into:ordered];
-    [self present:ordered];
+    NSMutableArray *keys = [NSMutableArray new], *focus = [NSMutableArray new];
+    [self presentChildren:self.root keys:keys focus:focus];
+    self.layoutKeys = keys;
+    [self place];
+    [self updateFocusOrder:focus];
   } @finally {
     self.draft = nil;
   }
 }
-- (void)present:(NSArray<NXPart *> *)ordered {
+- (void)presentChildren:(NXElement *)parent keys:(NSMutableArray *)keys
+                  focus:(NSMutableArray *)focus {
   NSView *content = self.window.contentView;
-  NSView *container = content;
-  NSMutableArray *focus = [NSMutableArray new];
-  BOOL styled = NO;
-  for (NXPart *part in ordered)
-    if (part.style)
-      styled = YES;
-  for (NXPart *p in ordered) {
-    NXPart *prior = self.parts[p.key];
-    if (p.kind == 7) {
-      p.viewport = prior.viewport ?: makeViewport(p);
-      if (!prior && p.viewport)
-        [content addSubview:p.viewport];
-      container = documentForPanel(p) ?: content;
-      self.parts[p.key] = p;
+  NSView *container = parent.kind == 7 ? documentForPanel((NXPart *)parent) : nil;
+  for (NXPart *p in parent.children) {
+    if (p.kind > 7) {
+      [self presentChildren:p keys:keys focus:focus];
       continue;
     }
-    if (!p.style[@"flex-child"])
-      container = content;
-    NSControl *c = prior.control ?: [self make:p];
-    p.control = c;
+    [keys addObject:p.key];
+    BOOL created = !self.parts[p.key];
+    self.parts[p.key] = p;
+    if (p.kind == 7) {
+      if (created) {
+        p.viewport = makeViewport(p);
+        if (p.viewport)
+          [content addSubview:p.viewport];
+      }
+      [self presentChildren:p keys:keys focus:focus];
+      continue;
+    }
+    if (created) {
+      p.control = [self make:p];
+      p.control.autoresizingMask = NSViewNotSizable;
+      [(container ?: content) addSubview:p.control];
+    }
+    NSControl *c = p.control;
     if (p.kind == 4 || p.kind == 5)
       [focus addObject:c];
-    self.parts[p.key] = p;
-    if (!prior)
-      [container addSubview:c];
+    BOOL styleChanged = created;
     if (p.kind == 5) {
       NSButton *button = (NSButton *)c;
-      if (![button.title isEqual:p.text])
+      if (![button.title isEqual:p.text]) {
         button.title = p.text;
+        styleChanged = YES;
+      }
     } else if (![c.stringValue isEqual:p.text]) {
       if (p.kind == 4) {
         if ([(id<NXEditing>)c applyModel:p.text])
@@ -422,13 +475,11 @@
         c.stringValue = p.text;
       }
     }
-    if (!prior)
+    if (styleChanged)
       applyStyle(p);
-    c.autoresizingMask = styled ? NSViewNotSizable : NSViewWidthSizable | NSViewMinYMargin;
+    if (p.children.count)
+      [self presentChildren:p keys:keys focus:focus];
   }
-  self.layoutKeys = styled ? [ordered valueForKey:@"key"] : nil;
-  layoutParts(ordered, content.bounds);
-  [self updateFocusOrder:focus];
 }
 - (void)schedule {
   if (self.scheduled || self.closing)
@@ -551,6 +602,7 @@
                   backing:NSBackingStoreBuffered
                     defer:NO];
   self.window.releasedWhenClosed = NO;
+  self.window.contentView.clipsToBounds = YES;
   self.window.autorecalculatesKeyViewLoop = NO;
   self.window.delegate = self;
   self.window.title = @"Naxus";

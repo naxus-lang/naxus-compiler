@@ -2,7 +2,18 @@
 // Keys are module-wide ViewPlan indices or (loop index, track value).
 #import "naxus_desktop_store.h"
 
+// Logical units, top left origin. The frame and clip are in root coordinates.
+// Only children of a viewport also need an unscrolled document rectangle.
+typedef struct { double width, height; } NXLayoutSize;
+typedef struct { double x, y, width, height; } NXBox;
+typedef struct {
+  NXBox frame, clip, visible, documentFrame;
+  NXLayoutSize documentSize;
+  BOOL scroller;
+} NXLayout;
+
 @interface NXElement : NSObject
+@property NXLayout layout;
 @property(strong) NSMutableDictionary<NSString *, NSNumber *> *style;
 @property int owner, event, kind, parentIndex;
 @property(strong) NSNumber *generation;
@@ -38,6 +49,22 @@ void ui_element(NXTree *s, int owner, int index, int parent, int kind,
   p.attribute = attribute;
   p.event = event;
   [s.draft addObject:p];
+}
+
+// Fixed selectors are matched in the compiler. Fold their declarations in
+// cascade order on the draft, before exposing any computed value to layout.
+void ui_style(NXTree *screen, const char *key, int value) {
+  NXElement *part = screen.draft.lastObject;
+  if (!part.style)
+    part.style = [NSMutableDictionary new];
+  // Expand in cascade order so later longhands can override the shorthand.
+  if (!strcmp(key, "flex")) {
+    part.style[@"flex-grow"] = @1;
+    part.style[@"flex-shrink"] = @1;
+    part.style[@"flex-basis"] = @0;
+  } else {
+    part.style[@(key)] = @(value);
+  }
 }
 
 // Component host, active branch, list and repetition have no control.

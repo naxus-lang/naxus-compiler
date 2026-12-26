@@ -177,10 +177,6 @@ class DesktopViews {
           let style = this.styles.emit(g, p, i, parent, data);
           if (style == "") { return ""; }
           line = line + style;
-          if (parent == "element") {
-            data.add(this.literals.literal("@flexChild." + this.sym.id(i), "flex-child"));
-            line = line + "call void @ui_style(ptr %c, ptr @flexChild." + this.sym.id(i) + ", i32 1) ";
-          }
         }
         if (role == "child") {
           if (file != p.entry()) { return this.fail(g, p, i); }
