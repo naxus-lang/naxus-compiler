@@ -31,11 +31,14 @@ def build(seed, destination, server):
         # Private AppKit adapter for the local macOS development SDK.
         for opt, suffix in ((0, "_debug"), (2, "")):
             objects = []
-            for unit in ("desktop", "platform_macos", "graphics_macos"):
-                obj = work / f"{unit}.o"
+            for unit in ("desktop", "platform_macos", "graphics_macos",
+                         "document/bridge", "document/window", "document/directory",
+                         "document/folder", "document/rows", "document/dock"):
+                obj = work / (unit.replace("/", "_") + ".o")
+                source = unit if "/" in unit else "naxus_" + unit
                 subprocess.run(["/usr/bin/clang", "-fobjc-arc", "-fmodules",
                                 f"-fmodules-cache-path={work / 'modules'}", f"-O{opt}",
-                                "-c", sdk / f"runtime/naxus_{unit}.m", "-o", obj], check=True)
+                                "-c", sdk / f"runtime/{source}.m", "-o", obj], check=True)
                 objects.append(obj)
             subprocess.run(["/usr/bin/ar", "rcs", sdk / f"lib/libnaxus_desktop{suffix}.a",
                             *objects], check=True)
