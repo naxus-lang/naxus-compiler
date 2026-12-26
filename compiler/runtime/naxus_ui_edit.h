@@ -1,4 +1,4 @@
-// Single-line editing. All offsets crossing the IME boundary are UTF-16.
+// Plain text editing. All offsets crossing the IME boundary are UTF-16.
 @import Foundation;
 
 static NSRange nxEditRange(NSRange r, NSUInteger length) {
@@ -66,6 +66,19 @@ static NSString *nxSingleLine(id value) {
   return
       @[ _text, [NSValue valueWithRange:_selection], @(_anchor), @(_scroll) ];
 }
+- (void)loadSnapshot:(NSArray *)entry {
+  _text = entry[0];
+  _selection = [entry[1] rangeValue];
+  _anchor = [entry[2] unsignedIntegerValue];
+  _scroll = [entry[3] doubleValue];
+}
+- (void)cancel {
+  if (!_before)
+    return;
+  [self loadSnapshot:_before];
+  _before = nil;
+  _marked = NSMakeRange(NSNotFound, 0);
+}
 - (BOOL)restore:(BOOL)redo {
   NSMutableArray *source = redo ? _future : _past;
   NSArray *entry = source.lastObject;
@@ -73,10 +86,7 @@ static NSString *nxSingleLine(id value) {
     return NO;
   [(redo ? _past : _future) addObject:[self snapshot]];
   [source removeLastObject];
-  _text = entry[0];
-  _selection = [entry[1] rangeValue];
-  _anchor = [entry[2] unsignedIntegerValue];
-  _scroll = [entry[3] doubleValue];
+  [self loadSnapshot:entry];
   return YES;
 }
 // One composition, including replacement and cancellation, is one transaction.

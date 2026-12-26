@@ -1,4 +1,4 @@
-// macOS font and coordinate adapter. One shaped line per input.
+// macOS font and coordinate adapter. Shared surface for single and wrapped text.
 #import "naxus_ui_edit.h"
 #import "naxus_graphics_macos.h"
 @import CoreText;
@@ -26,8 +26,9 @@ static bool paintLine(void *context, int index, void *pixels, size_t bytes) {
 
 @implementation NXTextLine {
   CTLineRef line;
-  int width;
   NSArray *shape, *paint;
+@protected
+  int width;
   CGFloat height, scale, lineHeight;
 }
 - (instancetype)init {
@@ -108,6 +109,24 @@ static bool paintLine(void *context, int index, void *pixels, size_t bytes) {
                       [self x:NSMaxRange(r)] - [self x:r.location], 1));
   }
 }
+- (NSRange)firstFragment:(NSRange)range { return range; }
+- (NSUInteger)indexAtPoint:(NSPoint)p { return [self indexAt:p.x]; }
+- (void)typeset:(NSAttributedString *)str {
+  if (line)
+    CFRelease(line);
+  line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)str);
+}
+- (NSNumber *)wrapWidth { return @0; }
+- (void)constrainScroll:(CGFloat)s {
+  CGFloat visible = width - 1;
+  CGFloat cursor = [self x:_buffer.cursor];
+  CGFloat right = [self x:_buffer.text.length];
+  _buffer.scroll =
+      round(s *
+            MAX(0, MIN(right - visible,
+                       MAX(cursor - visible, MIN(cursor, _buffer.scroll))))) /
+      s;
+}
 - (void)show:(NSSize)size scale:(CGFloat)s focus:(BOOL)focus {
   width = floor(size.width - 2 * NXLinePad);
   height = floor(size.height);
@@ -118,7 +137,7 @@ static bool paintLine(void *context, int index, void *pixels, size_t bytes) {
     return;
   }
   lineHeight = MIN(height, ceil(_font.ascender - _font.descender + _font.leading));
-  NSArray *key = @[ _buffer.text, _font, _ink ];
+  NSArray *key = @[ _buffer.text, _font, _ink, self.wrapWidth ];
   if (![shape isEqual:key]) {
     shape = key;
     NSAttributedString *str =
@@ -127,21 +146,11 @@ static bool paintLine(void *context, int index, void *pixels, size_t bytes) {
                                           NSFontAttributeName : _font,
                                           NSForegroundColorAttributeName : _ink
                                         }];
-    if (line)
-      CFRelease(line);
-    line =
-        CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)str);
+    [self typeset:str];
   }
   NSRange selection = _buffer.selection;
-  CGFloat visible = width - 1;
-  CGFloat cursor = [self x:_buffer.cursor];
-  CGFloat right = [self x:_buffer.text.length];
-  _buffer.scroll =
-      round(s *
-            MAX(0, MIN(right - visible,
-                       MAX(cursor - visible, MIN(cursor, _buffer.scroll))))) /
-      s;
-  // Keep only the visible horizontal slice. Caret movement alone needs
+  [self constrainScroll:s];
+  // Keep only the visible slice. Caret movement alone needs
   // no new surface, even when the caret is blinking.
   NSArray *style = @[
     shape, _paper, @(s), @(height), @(width), @(_buffer.scroll),

@@ -153,11 +153,7 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
 }
 @end
 
-// Both editors own their transient state. A model write never emits input.
-@protocol NXEditing
-- (BOOL)applyModel:(NSString *)text;
-- (void)disconnectInput;
-@end
+#import "naxus_desktop_input.h"
 
 @interface NXInput : NSTextField <NSDraggingDestination, NXEditing>
 @property(weak) NXPart *part;
@@ -285,7 +281,16 @@ static NSRect accessibleRect(NSView *view, NXPart *part) {
 - (void)send:(int)event part:(NXPart *)part value:(id)value;
 @end
 
-#import "naxus_desktop_input.h"
+@interface NXLineInput : NXEditorControl
+@property(weak) NXPart *part;
+@end
+@implementation NXLineInput
+- (NSRect)accessibilityFrame { return accessibleRect(self, self.part); }
+- (void)disconnectInput {
+  [super disconnectInput];
+  self.part = nil;
+}
+@end
 #import "naxus_desktop_button.h"
 #import "naxus_desktop_style.h"
 

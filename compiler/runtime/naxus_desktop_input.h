@@ -1,19 +1,27 @@
+@import AppKit;
+// Both editors own their transient state. A model write never emits input.
+@protocol NXEditing
+- (BOOL)applyModel:(NSString *)text;
+- (void)disconnectInput;
+@end
+
 #import "naxus_desktop_line.h"
-@interface NXLineInput : NSControl <NSTextInputClient, NXEditing>
-@property(weak) NXPart *part;
+@interface NXEditorControl : NSControl <NSTextInputClient, NXEditing>
 @property(strong) NXTextLine *row;
 @property(strong) NSColor *textColor, *backgroundColor;
 @property BOOL drawsBackground;
 @property(strong) NSPasteboard *clipboard;
 @end
-@implementation NXLineInput {
+@implementation NXEditorControl {
   NXEditBuffer *edit;
   BOOL focused;
 }
 @synthesize font = _font, target = _target, action = _action;
+- (NXTextLine *)newLayout { return [NXTextLine new]; }
+- (NSString *)plainText:(id)value { return nxSingleLine(value); }
 - (instancetype)initWithFrame:(NSRect)frame {
   if ((self = [super initWithFrame:frame])) {
-    _row = [NXTextLine new];
+    _row = [self newLayout];
     if (!_row)
       return nil;
     edit = _row.buffer;
@@ -40,7 +48,6 @@
 - (NSString *)accessibilityRole { return NSAccessibilityTextFieldRole; }
 - (id)accessibilityValue { return self.stringValue; }
 - (NSRange)accessibilitySelectedTextRange { return self.selectedRange; }
-- (NSRect)accessibilityFrame { return accessibleRect(self, self.part); }
 - (id)accessibilityHitTest:(NSPoint)point {
   return NSPointInRect(point, self.accessibilityFrame) ? self : nil;
 }
@@ -77,7 +84,6 @@
   if (self.window.firstResponder == self)
     [self.window makeFirstResponder:nil];
   [_row.graphics stop];
-  self.part = nil;
   [_row.caret removeFromSuperlayer];
   _row = nil;
 }
@@ -122,7 +128,7 @@
 - (BOOL)applyModel:(NSString *)text {
   if (!edit || self.hasMarkedText)
     return NO;
-  [edit reset:nxSingleLine(text)];
+  [edit reset:[self plainText:text]];
   [self refresh];
   return YES;
 }
@@ -146,11 +152,11 @@
 - (void)setMarkedText:(id)value
         selectedRange:(NSRange)s
      replacementRange:(NSRange)r {
-  [self publish:[edit replace:r with:nxSingleLine(value) mark:YES selection:s]];
+  [self publish:[edit replace:r with:[self plainText:value] mark:YES selection:s]];
 }
 - (void)insertText:(id)value replacementRange:(NSRange)r {
   [self publish:[edit replace:r
-                         with:nxSingleLine(value)
+                         with:[self plainText:value]
                          mark:NO
                     selection:NSMakeRange(0, 0)]];
 }
@@ -171,7 +177,7 @@
 }
 - (NSRect)firstRectForCharacterRange:(NSRange)r
                          actualRange:(NSRangePointer)actual {
-  r = nxEditRange(r, edit.text.length);
+  r = [_row firstFragment:nxEditRange(r, edit.text.length)];
   if (actual)
     *actual = r;
   NSRect rect = [self.window convertRectToScreen:[self convertRect:[_row rect:r]
@@ -181,7 +187,7 @@
 - (NSUInteger)characterIndexForPoint:(NSPoint)screen {
   NSPoint p = [self convertPoint:[self.window convertPointFromScreen:screen]
                         fromView:nil];
-  return [_row indexAt:p.x];
+  return [_row indexAtPoint:p];
 }
 - (void)mouseDown:(NSEvent *)event {
   if (!edit || ![self.window makeFirstResponder:self])
@@ -194,28 +200,29 @@
     [self selectAll:nil];
     return;
   }
-  [edit move:[_row indexAt:[self convertPoint:event.locationInWindow
-                                     fromView:nil]
-                               .x]
+  [edit move:[_row indexAtPoint:[self convertPoint:event.locationInWindow
+                                     fromView:nil]]
       extend:(event.modifierFlags & NSEventModifierFlagShift) != 0];
   [self refresh];
 }
 - (void)mouseDragged:(NSEvent *)event {
   if (self.hasMarkedText)
     return;
-  [edit move:[_row indexAt:[self convertPoint:event.locationInWindow
-                                     fromView:nil]
-                               .x]
+  [edit move:[_row indexAtPoint:[self convertPoint:event.locationInWindow
+                                     fromView:nil]]
       extend:YES];
   [self refresh];
 }
 - (void)keyDown:(NSEvent *)event {
   [self interpretKeyEvents:@[ event ]];
 }
+- (void)cancelComposition {
+  [self insertText:@"" replacementRange:edit.marked];
+}
 - (void)doCommandBySelector:(SEL)cmd {
   if (self.hasMarkedText) {
     if (cmd == @selector(cancelOperation:)) {
-      [self insertText:@"" replacementRange:edit.marked];
+      [self cancelComposition];
       [self.inputContext discardMarkedText];
     }
     return;
